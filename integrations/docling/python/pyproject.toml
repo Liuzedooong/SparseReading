@@ -1,0 +1,25 @@
+[project]
+name = "sparseread-docling"
+version = "0.1.0"
+description = "Docling-backed local PDF source for SparseRead"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+    "sparseread-core>=0.1.4,<0.2",
+    "docling>=2.95,<3",
+    "docling-core>=2.87,<3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9.0,<10.0", "pymupdf>=1.25.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sparseread_docling"]
+
+[tool.uv.sources]
+sparseread-core = { path = "../../../packages/sparseread-core", editable = true }
