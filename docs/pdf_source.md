@@ -126,3 +126,7 @@ ready state; and that a payload requiring a partial table does not look
 like complete evidence. Run the core suite with and without the optional
 dependency. Keep fixtures small and record the Docling version, model
 configuration and any OCR requirements for real parses.
+
+This first contribution lives in
+[`integrations/docling/python`](../integrations/docling/python/README.md)
+as the `sparseread-docling` distribution.
