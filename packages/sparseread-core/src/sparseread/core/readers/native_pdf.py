@@ -18,12 +18,12 @@ class NativePdfSource:
         if executable:
             binary = Path(executable).resolve()
             stat = binary.stat()
-            return f"native-text-v1:pdftotext-layout:{binary}:{stat.st_ino}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
+            return f"native-text-v2:pdftotext-layout:{binary}:{stat.st_ino}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
         try:
             pymupdf = version("pymupdf")
         except PackageNotFoundError:
             pymupdf = "unavailable"
-        return f"native-text-v1:pymupdf:{pymupdf}"
+        return f"native-text-v2:pymupdf:{pymupdf}"
 
     def open(self, path: Path) -> PdfSnapshot:
         try:

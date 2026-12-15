@@ -76,7 +76,7 @@ def test_refresh_invalidates_refs_and_ready_for_same_artifact(pdf: Path, change:
     preview = sro.preview(str(pdf))
     target = {"artifact_id": preview.artifact_id}
     context = {"goal": "selective_read"}
-    assert sro.read(target, "collect", COLLECT, context).slot_digest["overall_status"] == "needs_verify"
+    assert sro.read(target, "collect", COLLECT, context).slot_digest["overall_status"] == "review_candidates"
     assert sro.current_episode().status == "open"
     if change == "bytes":
         before = pdf.stat()
@@ -113,9 +113,9 @@ def test_structured_scope_and_atomic_table_evidence(pdf: Path, monkeypatch) -> N
     assert "| 2026 | 12 |" in table.text
     slot = {"goal": "Revenue", "slots": [{"id": "revenue", "question": "What is the Revenue?"}]}
     collect = sro.read(target, "collect", slot)
-    assert collect.slot_digest["slots"][0]["status"] == "partial"
+    assert collect.slot_digest["slots"][0]["status"] == "candidate"
     assert collect.slot_digest["slots"][0]["source"]["ref"] == table.anchor
-    assert collect.unresolved == ["revenue"]
+    assert collect.unresolved == []
 
     monkeypatch.setenv("SRO_FOCUS_BUDGET_CHARS", "200")
     bounded = sro.read(target, "focus", {"goal": "Find revenue", "needles": ["Revenue"]})
@@ -194,7 +194,7 @@ def test_evicted_ready_is_not_reused_if_parse_revision_differs(pdf: Path, monkey
     monkeypatch.setattr(sro.text_reader.pdf_cache, "_MAX_SNAPSHOTS", 1)
     first = sro.preview(str(pdf))
     target = {"artifact_id": first.artifact_id}
-    assert sro.read(target, "collect", COLLECT).slot_digest["overall_status"] == "needs_verify"
+    assert sro.read(target, "collect", COLLECT).slot_digest["overall_status"] == "review_candidates"
     other = pdf.with_name("other.pdf")
     other.write_text("%PDF-Eve")
     sro.preview(str(other))
@@ -272,10 +272,10 @@ def test_pdf_collect_keeps_weak_passages_open_for_verification(pdf: Path, monkey
 
     pack = sro.read({"artifact_id": preview.artifact_id}, "collect", hint, {"goal": "selective_read"})
     slot = pack.slot_digest["slots"][0]
-    assert pack.slot_digest["overall_status"] == "needs_verify"
-    assert slot["status"] == "partial" and "confidence" not in slot
-    assert slot["verify_ref"].endswith(slot["anchor"]) and slot["needs_verify_reason"]
-    assert "sro_raw" in pack.slot_digest["allowed_next"][1]
+    assert pack.slot_digest["overall_status"] == "review_candidates"
+    assert slot["status"] == "candidate" and "confidence" not in slot
+    assert slot["verify_ref"].endswith(slot["anchor"])
+    assert "sro_raw" in pack.slot_digest["readiness"]
     assert sro.current_episode().status == "open"
     raw = sro.raw(preview.raw_ref, selector=slot["anchor"])["content"]
     assert pack.slot_digest["source_excerpts"][slot["anchor"]]["text"] in raw
@@ -298,9 +298,9 @@ def test_pdf_collect_preserves_interleaved_columns_for_raw_verification(pdf: Pat
             {"id": "clause", "question": "What does Clause 17 require?", "aliases": ["Clause 17"]},
         ],
     })
-    assert pack.slot_digest["overall_status"] == "needs_verify"
+    assert pack.slot_digest["overall_status"] == "review_candidates"
     slot = pack.slot_digest["slots"][0]
-    assert slot["status"] == "partial" and slot["candidate"] == ""
+    assert slot["status"] == "candidate" and slot["candidate"] == ""
     excerpt = pack.slot_digest["source_excerpts"][slot["anchor"]]
     assert excerpt["format"] == "tab_separated_columns" and not excerpt["truncated"]
     assert " ".join(excerpt["text"].split()) == " ".join(table.split())
@@ -330,7 +330,7 @@ def test_pdf_collect_includes_named_table_and_its_continuation(pdf: Path, monkey
     digest = pack.slot_digest
     slot = digest["slots"][0]
     excerpts = digest["source_excerpts"]
-    assert digest["overall_status"] == "needs_verify"
+    assert digest["overall_status"] == "review_candidates"
     assert excerpts[slot["anchor"]]["text"] == prose
     intro, named, continuation = slot["context_anchors"]
     assert excerpts[intro]["text"] == heading
@@ -372,3 +372,73 @@ def test_pdf_collect_keeps_competing_sources_and_budget_on_reuse(pdf: Path, monk
     reused = sro.read(target, "collect", hint)
     assert reused.slot_digest["guard"]
     assert reused.slot_digest["source_excerpts"] == excerpts
+
+
+@pytest.mark.parametrize("aliases", [[], ["software", "Clause 17 software", "Clause 17"]])
+def test_pdf_collect_prefers_the_requested_numbered_label_to_generic_aliases(pdf: Path, monkeypatch, aliases) -> None:
+    pages = (
+        "Software inspection and monitoring of software are mentioned in the context of Clause 1715.\f"
+        "Clause 17 requires operators to check filters annually."
+    )
+    monkeypatch.setattr(
+        "sparseread.core.readers.native_pdf.subprocess.run",
+        lambda argv, **_kwargs: CompletedProcess(argv, 0, pages, ""),
+    )
+    sro = SparseRead(workspace=pdf.parent).orchestrator
+    pack = sro.read({"path": str(pdf)}, "collect", {
+        "goal": "Find the inspection requirement",
+        "slots": [{"id": "inspection", "question": "What software inspection does Clause 17 require?",
+                   "aliases": aliases}],
+    })
+    slot = pack.slot_digest["slots"][0]
+    assert slot["anchor"].startswith("p2:") and slot["status"] == "candidate"
+    assert "alternative_anchor" not in slot
+
+
+@pytest.mark.parametrize("continued,examples", [(True, False), (False, False), (True, True)])
+def test_pdf_collect_follows_aligned_rows_under_the_same_running_heading(
+    pdf: Path, monkeypatch, continued, examples,
+) -> None:
+    running = "OPERATIONS MANUAL"
+    next_heading = running if continued else "UNRELATED SCHEDULE"
+    first = (
+        f"{running}\n\n"
+        "Clause 17 governs inspections and monitoring of equipment.\n\n"
+        f"{'Class   Clause 17':70}Examples\n"
+        f"{'  A      Record all routine inspections.':70}Routine service"
+    )
+    second = (
+        f"{next_heading}\n\n"
+        f"{'  B      Monitor vital equipment each day.':70}Critical installations\n"
+        f"{'         Log any interruption.':70}Response checklists\n\n"
+        f"{'  C      All other equipment needs an annual check.':70}Other installations\n"
+        f"{'         Keep the record.':70}Routine records"
+    )
+    monkeypatch.setattr(
+        "sparseread.core.readers.native_pdf.subprocess.run",
+        lambda argv, **_kwargs: CompletedProcess(argv, 0, f"{first}\f{second}", ""),
+    )
+    sro = SparseRead(workspace=pdf.parent).orchestrator
+    question = "What equipment does Clause 17 require monitoring?"
+    if examples:
+        question += " Include the examples."
+    pack = sro.read({"path": str(pdf)}, "collect", {
+        "goal": "Find requirements for vital and other equipment",
+        "slots": [{"id": "inspection", "question": question, "aliases": ["Clause 17"]}],
+    })
+    excerpts = pack.slot_digest["source_excerpts"]
+    refs = pack.slot_digest["slots"][0].get("continuation_anchors", [])
+    if continued:
+        assert len(refs) == 2
+        texts = [excerpts[ref]["text"] for ref in refs]
+        assert "Monitor vital equipment each day." in texts[0]
+        assert "All other equipment needs an annual check." in texts[1]
+        if examples:
+            assert all(excerpts[ref].get("format") != "selected_columns" for ref in refs)
+            assert "Critical installations" in texts[0]
+        else:
+            assert all(excerpts[ref]["format"] == "selected_columns" for ref in refs)
+        raw = sro.raw(pack.next_action["raw_ref"], selector=refs[0])["content"]
+        assert raw.startswith("  B") and "Critical installations" in raw
+    else:
+        assert not refs and all(ref.startswith("p1:") for ref in excerpts)

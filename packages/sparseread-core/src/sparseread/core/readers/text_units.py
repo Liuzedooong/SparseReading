@@ -54,8 +54,9 @@ def segment_text(
 
     def flush(end_line: int) -> None:
         nonlocal buf, start_line
-        raw = "\n".join(buf).strip()
-        if raw:
+        raw = "\n".join(buf)
+        raw = raw.rstrip() if page is not None else raw.strip()
+        if raw.strip():
             prefix = f"p{page}:" if page is not None else ""
             _append_text_units(units, prefix, start_line, end_line, raw, heading)
         buf = []

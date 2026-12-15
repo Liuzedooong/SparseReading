@@ -30,9 +30,9 @@ from sparseread_claude.token_tracker import TokenTracker
 SRO_PREVIEW_TOOL = Tool(
     name="sro_preview",
     description=(
-        "Discover structure when the relevant document sections or evidence needs are still unknown. "
+        "Inspect a document structure for open-ended discovery. "
         "Use native Read with pages for known PDF page ranges. "
-        "For a named PDF and specific questions, use sro_read collect directly with its path. "
+        "For a named PDF and specific questions, start with sro_read collect by path, including when the pages are unknown. "
         "Returns a compact preview with structure overview, content samples, "
         "key signals, a raw_ref for full-content fallback, and next_action "
         "guidance. For multi-file audit or structured-compute episodes, pass "
@@ -410,7 +410,16 @@ def os_env_flag(name: str, default: str) -> bool:
 
 
 def build_server(sr_mcp: SparseReadClaudeMCP) -> Server:
-    server = Server("sparseread")
+    server = Server(
+        "sparseread",
+        instructions=(
+            "When the user supplies PDF page numbers, start with native Read using pages. "
+            "For a named PDF with specific questions and unknown pages, start with sro_read in collect mode "
+            "using target.path and hint.slots. Answer from source_excerpts when they cover the requested facts. "
+            "For specific missing evidence, use sro_raw with next_action.raw_ref and the source anchor. "
+            "Use sro_preview for open-ended discovery of the document structure."
+        ),
+    )
 
     @server.list_tools()
     async def list_tools() -> list[Tool]:

@@ -1135,7 +1135,7 @@ class SparseReadingOrchestrator:
         if self._text_observations[artifact_id][0] != request:
             return None
         status = str(existing.get("overall_status") or "")
-        if status not in {"ready", "needs_verify"}:
+        if status not in {"ready", "needs_verify", "review_candidates"}:
             return None
         digest = dict(existing)
         if status == "ready":

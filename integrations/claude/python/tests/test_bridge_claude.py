@@ -196,11 +196,11 @@ def test_mcp_pdf_collect_verification_and_artifact_usage(tmp_path, monkeypatch) 
     hint["slots"] = [{"id": "clause", "question": "What does Clause 17 require?"}]
     result = json.loads(mcp.handle_tool("sro_read", params))["evidence_pack"]["slot_digest"]
     slot = result["slots"][0]
-    assert result["overall_status"] == "needs_verify"
+    assert result["overall_status"] == "review_candidates"
     assert slot["anchor"].startswith("p4:")
     assert "confidence" not in slot
     assert result["source_excerpts"][slot["anchor"]]["text"] == body
-    assert "Answer supported slots" in result["readiness"]
+    assert "Answer directly" in result["readiness"]
     raw = json.loads(mcp.handle_tool("sro_raw", {
         "raw_ref": preview["raw_ref"], "selector": slot["anchor"],
     }))["raw"]

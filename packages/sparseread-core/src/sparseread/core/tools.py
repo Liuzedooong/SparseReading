@@ -327,7 +327,7 @@ class SroReadTool(Tool):
     def description(self) -> str:
         return (
             "Read sparse evidence from a large object using mode scout/focus/collect/refine/verify. "
-            "SRO evidence is authoritative for the requested evidence goal: if collect/focus returns overall_status=ready or no unresolved items, write every requested deliverable or run one short calculation instead of rereading source files. "
+            "When a collect or focus response reports overall_status=ready, use its evidence to write the deliverable or run the requested calculation. "
             "For multi-question PDF/report tasks, the first targeted read after sro_preview should be mode=collect with hint.slots; do not use scout or a long needles list for that case. "
             "For directory collections that require diagnosis/audit/rules/config facts, use mode=collect first; use mode=focus only when you need candidate filenames and not facts. "
             "Slots are lightweight objects with id, question, expected, and optional aliases; collect returns a compact slot_digest rather than a large evidence matrix. "

@@ -113,10 +113,14 @@ table anchors or a competing anchor. `slot_digest.source_excerpts` maps
 returned anchors to bounded source text and indicates truncation. Their
 combined text fits the collect budget. An excerpt with
 `format: "tab_separated_columns"` compresses visual padding at a detected
-column boundary. The exact raw selector retrieves the original layout.
-PDF slots with a source are `partial`, and the caller assesses whether the
-excerpt answers the slot. The caller can answer supported slots directly
-with citations and use raw or refine on the remaining gaps.
+column boundary. `continuation_anchors` identify separately citable
+candidate rows on the next page. `format: "selected_columns"` displays the
+left columns of a named layout table and its continuation within the budget.
+The exact raw selector retrieves every column in the original layout.
+PDF slots with a source have status `candidate`. A `review_candidates`
+digest asks the caller to read the included excerpts and answer supported
+slots directly. `unresolved_slots` lists slots for which retrieval found
+no candidate. Use raw or refine for a specific gap in the supplied evidence.
 
 For specific questions about a known path, PDF collect can start with
 `target.path` and `hint.slots`. Use the returned artifact ID for follow-up
