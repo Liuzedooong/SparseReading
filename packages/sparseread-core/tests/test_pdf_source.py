@@ -209,14 +209,16 @@ def test_evicted_ready_is_not_reused_if_parse_revision_differs(pdf: Path, monkey
 def test_native_source_keeps_poppler_layout_and_fallback_contract(pdf: Path, monkeypatch) -> None:
     source = NativePdfSource()
 
-    def poppler(argv, **_kwargs):
-        assert argv == ["pdftotext", "-layout", str(pdf), "-"]
-        return CompletedProcess(argv, 0, "RESULTS SUMMARY\n\nOwner: Ada.\fMore text.", "")
+    def poppler(argv, **kwargs):
+        assert argv == ["pdftotext", "-layout", "-enc", "UTF-8", str(pdf), "-"]
+        assert kwargs["encoding"] == "utf-8" and kwargs["errors"] == "replace"
+        return CompletedProcess(argv, 0, "RESULTS SUMMARY\n\nOwner: ‘Ada’.\fMore text.", "")
 
     monkeypatch.setattr("sparseread.core.readers.native_pdf.subprocess.run", poppler)
     snapshot = source.open(pdf)
     assert snapshot.outline[0].title == "p1 RESULTS SUMMARY"
     assert [unit.ref for unit in snapshot.units] == ["p1:L1-L1", "p1:L3-L3", "p2:L1-L1"]
+    assert snapshot.units[1].text == "Owner: ‘Ada’."
 
     def missing(*_args, **_kwargs):
         raise FileNotFoundError
@@ -231,3 +233,46 @@ def test_native_source_keeps_poppler_layout_and_fallback_contract(pdf: Path, mon
     )
     with pytest.raises(PdfSourceError, match="bad PDF"):
         source.open(pdf)
+
+
+@pytest.mark.parametrize("stdout", [None, "", " \f\n\f"])
+def test_native_source_empty_extraction_surfaces_a_reader_error(pdf: Path, monkeypatch, stdout) -> None:
+    monkeypatch.setattr(
+        "sparseread.core.readers.native_pdf.subprocess.run",
+        lambda argv, **_kwargs: CompletedProcess(argv, 0, stdout, ""),
+    )
+    sro = SparseRead(workspace=pdf.parent).orchestrator
+    preview = sro.preview(str(pdf))
+    assert not preview.raw_ref
+    assert preview.error and "0 text units" not in preview.error
+    pack = sro.read({"path": str(pdf)}, "collect", COLLECT)
+    assert pack.error and pack.slot_digest is None
+
+
+@pytest.mark.parametrize("text", [
+    "The checklist mentions Clause 1715.",
+    "Revision history\n\nClause 17 – Table Updated.",
+    "Table of contents\n\nClause 17 ................. 7",
+    "Clause 17\nparts inserted into the housing after",
+    "Clause 17 may also apply to related equipment.",
+    "Clause 17 requires " + "a long documented inspection, " * 30 + "and a signature.",
+])
+def test_pdf_collect_keeps_weak_passages_open_for_verification(pdf: Path, monkeypatch, text) -> None:
+    monkeypatch.setattr(
+        "sparseread.core.readers.native_pdf.subprocess.run",
+        lambda argv, **_kwargs: CompletedProcess(argv, 0, text, ""),
+    )
+    sro = SparseRead(workspace=pdf.parent).orchestrator
+    preview = sro.preview(str(pdf))
+    hint = {"goal": "Get Clause 17", "slots": [
+        {"id": "clause", "question": "What does Clause 17 require?", "aliases": ["Clause 17"]},
+    ]}
+
+    pack = sro.read({"artifact_id": preview.artifact_id}, "collect", hint, {"goal": "selective_read"})
+    slot = pack.slot_digest["slots"][0]
+    assert pack.slot_digest["overall_status"] == "needs_verify"
+    assert slot["status"] == "partial" and slot["confidence"] <= 0.6
+    assert slot["verify_ref"].endswith(slot["anchor"]) and slot["needs_verify_reason"]
+    assert "sro_raw" in pack.slot_digest["allowed_next"][0]
+    assert sro.current_episode().status == "open"
+    assert sro.raw(preview.raw_ref, selector=slot["anchor"])["content"]

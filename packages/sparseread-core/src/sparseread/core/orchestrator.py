@@ -649,15 +649,16 @@ class SparseReadingOrchestrator:
                 pdf = self.text_reader.pdf_cache.load(path)
                 if pdf.binding != pdf_version:
                     return {"raw_ref": raw_ref, "error": "unknown or stale raw_ref; call sro_preview again"}
-                if selector and self.text_reader.structured_pdf:
+                if selector:
                     units, _, _ = self.text_reader.pdf_units(pdf)
                     unit = next((unit for unit in units if unit.anchor == selector), None)
                     if unit is not None:
                         start, end = self._raw_range_bounds(unit.text, range)
                         end = min(end, start + 50_000)
+                        source = unit.source(pdf.binding.version)
                         return {
                             "raw_ref": resolved_ref, "path": str(path), "view": "extracted_text",
-                            "selector": selector, "source": unit.source(pdf.binding.version),
+                            "selector": selector, **({"source": source} if source else {}),
                             "range": {"start": start, "end": end}, "content": unit.text[start:end],
                             "truncated": end < len(unit.text),
                         }
@@ -1134,10 +1135,8 @@ class SparseReadingOrchestrator:
         digest = dict(existing)
         if status == "ready":
             digest["guard"] = "slot coverage is ready; use the existing candidates and write the deliverable"
-            digest["allowed_next"] = ["write_file"]
         else:
             digest["guard"] = "slot coverage is near-ready; do not broad-read this artifact again"
-            digest["allowed_next"] = ["verify specific slots only", "write_file"]
         return EvidencePack(
             artifact_id=artifact_id,
             mode=mode,

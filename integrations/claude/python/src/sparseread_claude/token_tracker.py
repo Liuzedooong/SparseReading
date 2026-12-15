@@ -214,7 +214,8 @@ class TokenTracker:
         full_tokens = estimate_file_tokens(file_size_bytes, file_extension)
         sr_response_tokens = estimate_response_tokens(response_json)
 
-        if self._api_client is not None:
+        # Compressed PDF bytes are not text and cannot serve as an API baseline.
+        if self._api_client is not None and file_extension.lower().lstrip(".") != "pdf":
             file_text = ""
             try:
                 if file_path and Path(file_path).exists():
@@ -279,6 +280,8 @@ class TokenTracker:
     def to_dict(self) -> dict[str, Any]:
         return {
             "uptime_seconds": round(time.time() - self._started_at, 3),
+            "savings_basis": "Upper-bound comparison with an estimated whole-file read per call. "
+            "Repeated calls count the file again. Bounded native reads are not measured.",
             "context_window": self.context_window,
             "log_path": str(self._log_path),
             "record_count": len(self.records),

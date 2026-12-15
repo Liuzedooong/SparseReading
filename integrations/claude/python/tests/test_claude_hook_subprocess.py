@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 def hook(workspace: Path, event: dict, *args: str):
     env = os.environ.copy()
@@ -44,6 +46,20 @@ def test_official_post_response_and_permission_neutral(tmp_path):
     result = payload(hook(tmp_path, post))
     assert "SparseRead tip" in result["additionalContext"]
     assert "updatedToolOutput" not in result
+
+
+@pytest.mark.parametrize("constraint", [{"pages": "46"}, {"offset": 20}, {"limit": 1}, {}])
+def test_posttooluse_large_bounded_read(tmp_path, constraint):
+    source = tmp_path / "long.pdf"
+    source.write_bytes(b"%PDF-1.7\n" + b" " * 18000)
+    event = {
+        "hook_event_name": "PostToolUse", "session_id": "bounded", "tool_name": "Read",
+        "tool_input": {"file_path": str(source), **constraint},
+        "tool_response": {"type": "document", "source": {"type": "base64", "data": "a" * 228497}},
+    }
+    result = payload(hook(tmp_path, event))
+    assert result["hookEventName"] == "PostToolUse"
+    assert ("additionalContext" in result) == (not constraint)
 
 
 def test_advisory_never_denies(tmp_path):

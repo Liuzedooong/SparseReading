@@ -107,3 +107,8 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/packages/sparseread-core/src;${{ github.workspace }}/integrations/nanobot/python/src;${{ github.workspace }}/integrations/opencode/python/src;${{ github.workspace }}/integrations/openclaw/python/src;${{ github.workspace }}/integrations/claude/python/src
         run: uv run --project . --extra test pytest tests\test_install_sparseread.py tests\test_host_install.py tests\test_nanobot_driver.py -q
+      - name: Run Windows PDF and bounded Claude read regressions
+        run: >-
+          uv run --project . --extra test pytest packages/sparseread-core/tests/test_pdf_source.py
+          integrations/claude/python/tests/test_claude_hook_subprocess.py
+          -k "native_source or large_bounded_read" -q

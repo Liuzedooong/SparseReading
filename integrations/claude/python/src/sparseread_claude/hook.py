@@ -407,7 +407,7 @@ def handle_posttooluse(
     tool_input: dict[str, Any],
     tool_output: Any,
 ) -> dict[str, Any]:
-    if tool_output is None:
+    if tool_output is None or (tool_name == "Read" and _has_read_constraints(tool_input)):
         return _format_post_passthrough()
     try:
         output_size = len(json.dumps(tool_output, ensure_ascii=False))

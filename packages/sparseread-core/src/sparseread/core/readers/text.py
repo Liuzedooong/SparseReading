@@ -37,6 +37,16 @@ class TextReader:
         "does", "have", "name", "type", "what", "how", "after", "before",
         "was", "were", "who", "why", "did", "which",
     }
+    _EDITORIAL_HEADING = re.compile(
+        r"(?:table of contents|contents|(?:document |version |revision )history|"
+        r"(?:revision |version )?change\s*log|.*\brev(?:ision)?\.?\s*\d+(?:\.\d+)*\s+changes)\s*:?$",
+        re.IGNORECASE,
+    )
+    _CROSS_REFERENCE = re.compile(
+        r"\b(?:see|refer to|context of|covered (?:by|under)|according to)\s+(?:the\s+)?$",
+        re.IGNORECASE,
+    )
+    _ALSO_APPLIES = re.compile(r"\s+(?:(?:may|can)\s+)?also\s+appl", re.IGNORECASE)
 
     def __init__(self, pdf_source: PdfSource | None = None) -> None:
         source = pdf_source if pdf_source is not None else NativePdfSource()
@@ -133,24 +143,37 @@ class TextReader:
                 error="collect requires hint.slots with id/question/expected",
             )
 
-        slot_results = [self._resolve_slot(slot, units, artifact_id) for slot in hint.slots]
+        editorial = self._pdf_editorial_anchors(units) if kind == "pdf" else set()
+        slot_results = [
+            self._resolve_slot(
+                slot, units, artifact_id,
+                literal=self._pdf_slot_literal(slot, hint) if kind == "pdf" else None,
+                editorial=editorial,
+            )
+            for slot in hint.slots
+        ]
         self._mark_suspicious_duplicate_candidates(slot_results)
         unresolved = [item["id"] for item in slot_results if item["status"] != "resolved"]
+        selector = "the slot anchor as selector" if kind == "pdf" else "a literal phrase as selector"
+        verify = f"use sro_raw with the raw_ref from sro_preview and {selector}"
         if not unresolved:
             overall = "ready"
             allowed_next = ["write_file"]
         elif all(item["status"] in {"resolved", "partial"} for item in slot_results):
             overall = "needs_verify"
-            allowed_next = ["verify specific slots", "write_file if candidates are sufficient"]
+            allowed_next = [verify, "write_file if candidates are sufficient"]
         else:
             overall = "needs_refine"
-            allowed_next = ["refine unresolved slots only", "verify specific slots"]
+            allowed_next = ["refine unresolved slots only", verify]
 
         digest = {
             "kind": "slot_digest",
             "artifact_id": artifact_id,
             "overall_status": overall,
-            "readiness": "ready means the slot candidates are sufficient evidence for the deliverable; do not verify resolved slots",
+            "readiness": (
+                "Ready means every slot has a candidate. Confidence is a retrieval score. "
+                f"Check that candidates support the answer. For exact quotes or consequential facts, {verify}."
+            ),
             "slots": slot_results,
             "unresolved_slots": unresolved,
             "allowed_next": allowed_next,
@@ -167,8 +190,17 @@ class TextReader:
             next_action={"allowed_next": allowed_next, "unresolved_slots": unresolved},
         )
 
-    def _resolve_slot(self, slot: SlotSpec, units: list[TextUnit], artifact_id: str) -> dict[str, Any]:
-        ranked = self._score_slot_units(units, slot)
+    def _resolve_slot(
+        self, slot: SlotSpec, units: list[TextUnit], artifact_id: str, *,
+        literal: re.Pattern[str] | None, editorial: set[str],
+    ) -> dict[str, Any]:
+        ranked = self._score_slot_units(units, slot, literal=literal)
+        support = {block.anchor: self._literal_support(block.text, literal) for block in ranked} if literal else {}
+        if editorial or literal:
+            ranked.sort(key=lambda block: (
+                block.anchor not in editorial,
+                support.get(block.anchor, 0),
+            ), reverse=True)
         best = ranked[0] if ranked else None
         candidate = ""
         candidate_block = best
@@ -181,30 +213,48 @@ class TextReader:
                 }
             ranked = [block for block in ranked if block.anchor not in tables]
             units = [unit for unit in units if not unit.is_table]
+        preferred = ranked[:8]
+        if preferred and (editorial or literal):
+            # Keep specialized extractors within the strongest available source tier.
+            tier = (preferred[0].anchor not in editorial, support.get(preferred[0].anchor, 0))
+            preferred = [
+                block for block in preferred
+                if (block.anchor not in editorial, support.get(block.anchor, 0)) == tier
+            ]
         if self._slot_wants_count(slot):
-            count_choice = self._best_count_candidate(slot, ranked[:8], units)
+            count_choice = self._best_count_candidate(slot, preferred, units)
             if count_choice:
                 candidate, candidate_block = count_choice
         if not candidate and self._slot_wants_offer(slot):
-            offer_choice = self._best_offer_candidate(slot, ranked[:8], units)
+            offer_choice = self._best_offer_candidate(slot, preferred, units)
             if offer_choice:
                 candidate, candidate_block = offer_choice
         if not candidate:
             for block in ranked[:8]:
-                candidate = self._candidate_for_slot(slot, block, units)
+                candidate = self._candidate_for_slot(slot, block, units, literal=literal)
                 if candidate:
                     candidate_block = block
                     break
         status = "resolved" if candidate else ("partial" if best else "missing")
         confidence = 0.0
+        reason = ""
         anchor = ""
         verify_ref = ""
         if candidate_block:
             anchor = candidate_block.anchor
             verify_ref = f"{artifact_id}:{candidate_block.anchor}"
-            confidence = min(0.99, max(0.35, candidate_block.score / 12.0))
-            if status == "resolved":
-                confidence = max(confidence, 0.8)
+            if anchor in editorial:
+                reason = "candidate is from a contents or revision section"
+            elif literal and support[anchor] < 2:
+                reason = "alias or needle has no complete supporting passage at this anchor"
+            elif candidate.endswith("…"):
+                reason = "passage exceeds the excerpt limit"
+            if status == "resolved" and reason:
+                status = "partial"
+            ceiling = 0.6 if status != "resolved" else 0.95
+            if status == "resolved" and support.get(anchor) == 2:
+                ceiling = 0.85
+            confidence = min(ceiling, candidate_block.score / 12.0)
         return {
             "id": slot.id,
             "status": status,
@@ -212,7 +262,53 @@ class TextReader:
             "anchor": anchor,
             "confidence": round(confidence, 2),
             "verify_ref": verify_ref,
+            **({"needs_verify_reason": reason} if reason else {}),
         }
+
+    @classmethod
+    def _pdf_editorial_anchors(cls, units: list[TextUnit]) -> set[str]:
+        editorial = set()
+        native_pages = set()
+        for unit in units:
+            first_line = unit.text.split("\n", 1)[0].lstrip("# ")
+            headings = unit.heading.split(" > ") + [first_line]
+            if any(cls._EDITORIAL_HEADING.fullmatch(title.strip()) for title in headings):
+                editorial.add(unit.anchor)
+                if unit.pdf is None:
+                    native_pages.add(unit.anchor.split(":", 1)[0])
+            if re.search(r"\.{3,}\s*\d+\s*$", first_line):
+                editorial.add(unit.anchor)
+        return editorial | {
+            unit.anchor for unit in units
+            if unit.pdf is None and unit.anchor.split(":", 1)[0] in native_pages
+        }
+
+    @staticmethod
+    def _pdf_slot_literal(slot: SlotSpec, hint: HintSpec) -> re.Pattern[str] | None:
+        terms = slot.aliases or [
+            needle for needle in hint.needles
+            if len(hint.slots) == 1 or needle.casefold() in slot.question.casefold()
+        ]
+        escaped = [r"\s+".join(map(re.escape, term.split())) for term in terms if term.strip()]
+        return re.compile(r"(?<!\w)(?:" + "|".join(escaped) + r")(?!\w)", re.IGNORECASE) if escaped else None
+
+    @classmethod
+    def _literal_support(cls, text: str, literal: re.Pattern[str]) -> int:
+        # Rank a complete passage under a matching heading above an inline mention.
+        # Bare labels from excerpts, diagrams and tables only locate a source.
+        support = 0
+        for index, sentence in enumerate(re.split(r"(?<=[.!?])\s+", text)):
+            for match in literal.finditer(sentence):
+                before, after = sentence[:match.start()], sentence[match.end():]
+                if cls._CROSS_REFERENCE.search(before) or cls._ALSO_APPLIES.match(after):
+                    continue
+                if sentence.endswith((".", "!", "?")) and re.search(r"\w", before + after):
+                    if index == 0 and not before.strip(" #"):
+                        return 3
+                    support = 2
+                else:
+                    support = max(support, 1)
+        return support
 
     def _best_count_candidate(
         self,
@@ -293,7 +389,9 @@ class TextReader:
 
         return bonus
 
-    def _score_slot_units(self, units: list[TextUnit], slot: SlotSpec) -> list[EvidenceBlock]:
+    def _score_slot_units(
+        self, units: list[TextUnit], slot: SlotSpec, *, literal: re.Pattern[str] | None,
+    ) -> list[EvidenceBlock]:
         terms = self._slot_terms(slot)
         aliases = [alias.lower() for alias in slot.aliases]
         field_keys = self._slot_field_keys(slot)
@@ -306,9 +404,12 @@ class TextReader:
                     score += 24.0
                 elif key and key in hay:
                     score += 6.0
-            for alias in aliases:
-                if alias and alias in hay:
-                    score += 12.0
+            if literal:
+                score += 12.0 if literal.search(unit.text) else 0.0
+            else:
+                for alias in aliases:
+                    if alias and alias in hay:
+                        score += 12.0
             for term in terms:
                 if term in hay:
                     score += 1.5
@@ -335,7 +436,10 @@ class TextReader:
         blocks.sort(key=lambda block: block.score, reverse=True)
         return blocks
 
-    def _candidate_for_slot(self, slot: SlotSpec, best: EvidenceBlock, units: list[TextUnit]) -> str:
+    def _candidate_for_slot(
+        self, slot: SlotSpec, best: EvidenceBlock, units: list[TextUnit], *,
+        literal: re.Pattern[str] | None = None,
+    ) -> str:
         text = best.text.strip()
         expected = slot.expected.lower()
         question = slot.question.lower()
@@ -369,7 +473,7 @@ class TextReader:
             return self._extract_location(text, question, self._slot_terms(slot))
         if self._slot_wants_count(slot):
             return self._extract_count(text, question)
-        return self._short_candidate(text, self._slot_terms(slot))
+        return self._short_candidate(text, self._slot_terms(slot), literal=literal)
 
 
     def _section_anchor_for_slot(self, slot: SlotSpec, units: list[TextUnit]) -> str:
@@ -642,24 +746,32 @@ class TextReader:
         titled = sum(1 for word in words if word[:1].isupper() or word.isupper())
         return titled < len(words)
 
-    @staticmethod
-    def _short_candidate(text: str, terms: list[str] | None = None) -> str:
+    @classmethod
+    def _short_candidate(
+        cls, text: str, terms: list[str] | None = None, *, literal: re.Pattern[str] | None = None,
+    ) -> str:
         sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip()]
         if not sentences:
             return ""
-        if terms:
-            lowered_terms = [term.lower() for term in terms if len(term) >= 3]
-            best = max(
-                sentences[:60],
-                key=lambda sentence: sum(1 for term in lowered_terms if term in sentence.lower()),
-            )
-            if any(term in best.lower() for term in lowered_terms):
-                first = best
-            else:
-                first = sentences[0]
-        else:
-            first = sentences[0]
+        if literal:
+            matched = [sentence for sentence in sentences if literal.search(sentence)]
+            if matched:
+                sentences = matched
+        lowered_terms = [term.lower() for term in terms or [] if len(term) >= 3]
+        first = max(sentences[:60], key=lambda sentence: (
+            cls._literal_support(sentence, literal) if literal else 0,
+            sum(1 for term in lowered_terms if term in sentence.lower()),
+        ))
         first = re.sub(r"\s+", " ", first).strip()
+        if literal:
+            if len(first) <= 480:
+                return first
+            match = literal.search(first)
+            start = max(0, match.start() - 120) if match else 0
+            snippet = first[start:start + 479]
+            if start:
+                snippet = "…" + snippet.split(" ", 1)[-1]
+            return snippet.rsplit(" ", 1)[0] + "…"
         return first[:220]
 
     @classmethod

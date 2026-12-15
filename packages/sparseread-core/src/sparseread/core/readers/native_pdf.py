@@ -28,9 +28,10 @@ class NativePdfSource:
     def open(self, path: Path) -> PdfSnapshot:
         try:
             result = subprocess.run(
-                ["pdftotext", "-layout", str(path), "-"],
+                ["pdftotext", "-layout", "-enc", "UTF-8", str(path), "-"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
         except FileNotFoundError:
@@ -39,7 +40,9 @@ class NativePdfSource:
             if result.returncode != 0:
                 detail = (result.stderr or "").strip() or f"pdftotext exited with {result.returncode}"
                 raise PdfSourceError(detail)
-            pages = (result.stdout or "").split("\f")
+            if result.stdout is None:
+                raise PdfSourceError("pdftotext returned no readable output")
+            pages = result.stdout.split("\f")
 
         units: list[PdfUnit] = []
         outline: list[PdfSection] = []
@@ -54,6 +57,8 @@ class NativePdfSource:
                 ))
                 refs.setdefault(f"p{page} {unit.heading}", unit.anchor)
             outline.extend(PdfSection(refs[heading], heading) for heading in headings if heading in refs)
+        if not units:
+            raise PdfSourceError("PDF has no extractable text; use native page reading or OCR")
         return PdfSnapshot("native-text-v1", tuple(units), tuple(outline[:24]))
 
     @staticmethod
