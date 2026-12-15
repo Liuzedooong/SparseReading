@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 import tempfile
 from pathlib import Path
+from subprocess import CompletedProcess
 
 from sparseread.core.benefit_gate import BenefitDecision
 from sparseread.core.detector import FileInfo
 
 from sparseread_claude.bridge import CLAUDE_TEXT_ENFORCE_BYTES, ClaudeBridge, classify_claude_gate
-from sparseread_claude.claude_mcp import SparseReadClaudeMCP
-from sparseread_claude.token_tracker import estimate_file_tokens, estimate_tokens
+from sparseread_claude.claude_mcp import SRO_READ_TOOL, SparseReadClaudeMCP
+from sparseread_claude.token_tracker import TokenTracker, estimate_file_tokens, estimate_tokens
 
 
 def _decision(
@@ -167,3 +168,97 @@ def test_estimate_tokens_basics() -> None:
     assert estimate_tokens("abcd") >= 1
     assert estimate_file_tokens(4000, ".txt") == 1000
     assert estimate_file_tokens(4000, ".json") == 1333
+
+
+def test_mcp_pdf_collect_verification_and_artifact_usage(tmp_path, monkeypatch) -> None:
+    pdf = tmp_path / "operations.pdf"
+    pdf.write_bytes(b"%PDF-1.7\n" + b" " * 14000)
+    body = "Clause 17 – Operators must document every inspection\nbefore restoring service."
+    distractors = [
+        "Revision history\n\nClause 17 – Table Updated.",
+        "Operators must consider the checklist in the context of Clause 1715.",
+        "Clause 17\nOperators reviewing equipment\nsummary",
+    ]
+    monkeypatch.setattr(
+        "sparseread.core.readers.native_pdf.subprocess.run",
+        lambda argv, **_kwargs: CompletedProcess(argv, 0, "\f".join([*distractors, body]), ""),
+    )
+    monkeypatch.setattr("sparseread_claude.token_tracker._get_api_client", lambda: None)
+    mcp = SparseReadClaudeMCP(str(tmp_path), mode="advisory")
+    mcp.tracker = TokenTracker(log_dir=tmp_path)
+    preview = json.loads(mcp.handle_tool("sro_preview", {"path": pdf.name}))["preview_pack"]
+    target = {"artifact_id": preview["artifact_id"]}
+    hint = {"goal": "Find Clause 17", "needles": ["Clause 17"]}
+    params = {"target": target, "mode": "collect", "hint": hint}
+    failure = json.loads(mcp.handle_tool("sro_read", params))
+    assert "hint.slots" in failure["evidence_pack"]["error"]
+    assert "provide hint.slots" in SRO_READ_TOOL.description
+    hint["slots"] = [{"id": "clause", "question": "What does Clause 17 require?"}]
+    result = json.loads(mcp.handle_tool("sro_read", params))["evidence_pack"]["slot_digest"]
+    slot = result["slots"][0]
+    assert result["overall_status"] == "review_candidates"
+    assert slot["anchor"].startswith("p4:")
+    assert "confidence" not in slot
+    assert result["source_excerpts"][slot["anchor"]]["text"] == body
+    assert "Answer directly" in result["readiness"]
+    raw = json.loads(mcp.handle_tool("sro_raw", {
+        "raw_ref": preview["raw_ref"], "selector": slot["anchor"],
+    }))["raw"]
+    assert raw["content"] == body
+
+    records = TokenTracker.read_log(tmp_path / "sro_token_log.jsonl")
+    assert [record["op"] for record in records] == ["preview", "read", "raw"]
+    assert all(record["path"] == str(pdf.resolve()) for record in records)
+    assert all(record["file_bytes"] == pdf.stat().st_size and record["ext"] == ".pdf" for record in records)
+    assert records[1]["artifact"] == target["artifact_id"] and records[1]["full_tokens"] > 1
+    usage = json.loads(mcp.handle_tool("sro_usage", {}))["token_tracker"]
+    assert "each source version once" in usage["savings_basis"]
+    assert usage["session"]["full_file_tokens"] == records[0]["full_tokens"]
+    assert usage["session"]["sr_response_tokens"] == sum(record["sr_tokens"] for record in records)
+    pdf.write_bytes(b"%PDF-1.8\n" + b" " * 14000)
+    refreshed = json.loads(mcp.handle_tool("sro_preview", {"path": pdf.name}))
+    assert not refreshed.get("error")
+    assert mcp.usage()["token_tracker"]["session"]["full_file_tokens"] == 2 * records[0]["full_tokens"]
+
+
+def test_usage_session_reports_net_overhead_when_one_call_exceeds_baseline(monkeypatch) -> None:
+    monkeypatch.setattr("sparseread_claude.token_tracker._get_api_client", lambda: None)
+    tracker = TokenTracker(enable_log=False)
+    preview = tracker.record_preview("example.pdf", 1000, ".pdf", "x" * 900)
+    read = tracker.record_read("example.pdf", 1000, ".pdf", "x" * 1500)
+
+    summary = tracker.to_dict()["session"]
+    assert preview.tokens_saved == 50
+    assert read.tokens_saved == -150
+    assert summary["full_file_tokens"] == 350
+    assert summary["sr_response_tokens"] == 800
+    assert summary["tokens_saved"] == -450
+    assert summary["savings_ratio"] == -1.2857
+
+
+def test_mcp_direct_pdf_collect_can_verify_without_preview(tmp_path, monkeypatch) -> None:
+    pdf = tmp_path / "inspection.pdf"
+    pdf.write_bytes(b"%PDF-1.7\n" + b" " * 14000)
+    paragraph = "Clause 17 requires annual inspection."
+    monkeypatch.setattr(
+        "sparseread.core.readers.native_pdf.subprocess.run",
+        lambda argv, **_kwargs: CompletedProcess(argv, 0, paragraph, ""),
+    )
+    monkeypatch.setenv("SRO_TOKEN_LOG", "0")
+    mcp = SparseReadClaudeMCP(str(tmp_path), mode="advisory")
+    params = {
+        "target": {"path": pdf.name}, "mode": "collect",
+        "hint": {"goal": "Find the inspection interval", "slots": [
+            {"id": "interval", "question": "How often does Clause 17 require inspection?", "aliases": ["Clause 17"]},
+        ]},
+    }
+    pack = json.loads(mcp.handle_tool("sro_read", params))["evidence_pack"]
+    ref = pack["next_action"]["raw_ref"]
+    anchor = pack["slot_digest"]["slots"][0]["anchor"]
+    assert pack["slot_digest"]["source_excerpts"][anchor]["text"] == paragraph
+    repeated = json.loads(mcp.handle_tool("sro_read", params))["evidence_pack"]
+    assert repeated["next_action"]["raw_ref"] == ref
+    raw_args = {"raw_ref": ref, "selector": anchor}
+    assert json.loads(mcp.handle_tool("sro_raw", raw_args))["raw"]["content"] == paragraph
+    pdf.write_bytes(b"%PDF-1.8\n" + b" " * 14000)
+    assert "stale raw_ref" in json.loads(mcp.handle_tool("sro_raw", raw_args))["error"]

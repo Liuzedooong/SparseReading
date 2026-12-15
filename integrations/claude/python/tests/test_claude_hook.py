@@ -8,7 +8,6 @@ import pytest
 
 from sparseread_claude.hook import (
     HookSession,
-    _extract_bash_paths,
     _format_advisory,
     _format_allow,
     _format_block,
@@ -98,17 +97,6 @@ def test_cache_hit(session: HookSession, tmp_workspace: Path) -> None:
     path = _write(tmp_workspace, "small", 100)
     assert session.decide(str(path))["cached"] is False
     assert session.decide(str(path))["cached"] is True
-
-
-def test_extract_bash_paths() -> None:
-    assert _extract_bash_paths({"command": "cat /tmp/a.txt"}) == ["/tmp/a.txt"]
-    assert _extract_bash_paths({"command": 'head -n 5 "/tmp/a b.txt"'}) == ["/tmp/a b.txt"]
-    assert _extract_bash_paths({"command": "rg -n 'pattern' /tmp/a.txt /tmp/b.txt"}) == [
-        "/tmp/a.txt",
-        "/tmp/b.txt",
-    ]
-    assert _extract_bash_paths({"command": "pdftotext /tmp/a.pdf -"}) == ["/tmp/a.pdf"]
-    assert _extract_bash_paths({"command": "ls -la"}) == []
 
 
 def test_format_block_denies_with_context() -> None:

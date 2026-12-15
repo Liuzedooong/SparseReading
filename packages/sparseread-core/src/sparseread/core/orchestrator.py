@@ -649,15 +649,16 @@ class SparseReadingOrchestrator:
                 pdf = self.text_reader.pdf_cache.load(path)
                 if pdf.binding != pdf_version:
                     return {"raw_ref": raw_ref, "error": "unknown or stale raw_ref; call sro_preview again"}
-                if selector and self.text_reader.structured_pdf:
+                if selector:
                     units, _, _ = self.text_reader.pdf_units(pdf)
                     unit = next((unit for unit in units if unit.anchor == selector), None)
                     if unit is not None:
                         start, end = self._raw_range_bounds(unit.text, range)
                         end = min(end, start + 50_000)
+                        source = unit.source(pdf.binding.version)
                         return {
                             "raw_ref": resolved_ref, "path": str(path), "view": "extracted_text",
-                            "selector": selector, "source": unit.source(pdf.binding.version),
+                            "selector": selector, **({"source": source} if source else {}),
                             "range": {"start": start, "end": end}, "content": unit.text[start:end],
                             "truncated": end < len(unit.text),
                         }
@@ -917,9 +918,9 @@ class SparseReadingOrchestrator:
                         error=f"Error reading {info.path}: {exc}", unresolved=list(hint.needles),
                     )
                 gated = self._text_readiness_gate(artifact_id, info.type, mode, hint)
-                if gated:
-                    return gated
-                pack = self.text_reader.read(info.path, artifact_id, mode, hint, budget, pdf=pdf)
+                pack = gated if gated is not None else self.text_reader.read(
+                    info.path, artifact_id, mode, hint, budget, pdf=pdf,
+                )
                 if not self.text_reader.pdf_cache.current(info.path, pdf.binding):
                     self._forget_pdf_evidence(artifact_id)
                     return EvidencePack(
@@ -928,7 +929,12 @@ class SparseReadingOrchestrator:
                         unresolved=list(hint.needles),
                     )
                 if pack.slot_digest:
-                    self._remember_text_observation(artifact_id, hint, pack.slot_digest, pdf.binding.version)
+                    if gated is None:
+                        self._remember_text_observation(artifact_id, hint, pack.slot_digest, pdf.binding.version)
+                    if pack.next_action is not None:
+                        pack.next_action["raw_ref"] = self._raw_ref_for(artifact_id, info.path, pdf.binding)
+                if gated is not None:
+                    return pack
             else:
                 before = None
                 if mode == "collect" or hint.slots:
@@ -1129,15 +1135,15 @@ class SparseReadingOrchestrator:
         if self._text_observations[artifact_id][0] != request:
             return None
         status = str(existing.get("overall_status") or "")
-        if status not in {"ready", "needs_verify"}:
+        if status not in {"ready", "needs_verify", "review_candidates"}:
             return None
         digest = dict(existing)
         if status == "ready":
             digest["guard"] = "slot coverage is ready; use the existing candidates and write the deliverable"
-            digest["allowed_next"] = ["write_file"]
+        elif info_type == "pdf":
+            digest["guard"] = "same request; review the existing source excerpts and refine specific gaps"
         else:
             digest["guard"] = "slot coverage is near-ready; do not broad-read this artifact again"
-            digest["allowed_next"] = ["verify specific slots only", "write_file"]
         return EvidencePack(
             artifact_id=artifact_id,
             mode=mode,

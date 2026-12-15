@@ -72,10 +72,9 @@ callers are responsible for authorizing the files they pass to the runtime.
   headers, values, units and rows belong together. For a large table, prefer
   independently meaningful rows with their headers and refs. SparseRead can
   return a complete table unit in focused evidence when it fits. It omits
-  units that exceed the selection limit instead of slicing rows. Its legacy
-  slot selector does not infer individual cell values from table units; if
-  the best slot match is a table, it reports partial coverage and the source
-  ref. An explicit raw read can retrieve that node.
+  units that exceed the selection limit instead of slicing rows. PDF collect
+  preserves table layout in the bounded excerpt and reports the source ref.
+  Use a raw read to retrieve any missing rows or headers.
 
 ## Identity, errors and compatibility
 
@@ -93,20 +92,41 @@ explicitly selected provider's error is returned through the existing read
 or preview error fields. A caller can then use its authorized native tool
 or start a runtime with a different provider and preview again.
 
-Native PDF and non-PDF success responses retain their previous fields. For
-an injected source, preview adds `structure.parse_version` and an outline.
+For an injected source, preview adds `structure.parse_version` and an outline.
 Preview samples, selected evidence blocks, and attributable slots may
 include a `source` object with `ref`, `parse_version`, `kind`, `heading_path`,
 `provenance`, and optional `citation_uri`. A block's provenance identifies
 the source unit; it does not certify a clipped excerpt or a derived slot
 value as a verbatim quote.
 
-Use the opaque `raw_ref` from preview. With an injected source, an exact
-`selector` matching a unit ref returns that unit in the `extracted_text`
+Use the opaque `raw_ref` from preview. An exact PDF `selector` matching a
+unit ref returns that unit in the `extracted_text`
 view, including its line breaks. A supplied range is relative to the unit
 and its response is capped at 50,000 characters. Otherwise the existing
 document range and text search forms apply. References are scoped to the
 runtime conversation where they were issued.
+
+## Assessing PDF collect evidence
+
+Each PDF slot points to a primary source anchor and may name supporting
+table anchors or a competing anchor. `slot_digest.source_excerpts` maps
+returned anchors to bounded source text and indicates truncation. Their
+combined text fits the collect budget. An excerpt with
+`format: "tab_separated_columns"` compresses visual padding at a detected
+column boundary. `continuation_anchors` identify separately citable
+candidate rows on the next page. `format: "selected_columns"` displays the
+left columns of a named layout table and its continuation within the budget.
+The exact raw selector retrieves every column in the original layout.
+PDF slots with a source have status `candidate`. A `review_candidates`
+digest asks the caller to read the included excerpts and answer supported
+slots directly. `unresolved_slots` lists slots for which retrieval found
+no candidate. Use raw or refine for a specific gap in the supplied evidence.
+
+For specific questions about a known path, PDF collect can start with
+`target.path` and `hint.slots`. Use the returned artifact ID for follow-up
+reads. `next_action.raw_ref` is bound to the same parse and supports exact
+anchor selectors. Use preview for document discovery or to refresh a stale
+source reference.
 
 ## Scope of the first Docling contribution
 

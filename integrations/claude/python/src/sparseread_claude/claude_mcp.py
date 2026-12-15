@@ -27,21 +27,12 @@ from sparseread_claude.bridge import ClaudeBridge
 from sparseread_claude.token_tracker import TokenTracker
 
 
-def _path_value(target: Any) -> str:
-    if isinstance(target, dict):
-        return str(target.get("path") or target.get("artifact_id") or "")
-    return str(target or "")
-
-
 SRO_PREVIEW_TOOL = Tool(
     name="sro_preview",
     description=(
-        "⚠️ PRIMARY SparseRead ENTRYPOINT for large files, PDFs, and directories. "
-        "Consider for targeted evidence when the target is: "
-        "(1) a PDF file of any size, "
-        "(2) a text/markdown/log file larger than ~12KB, "
-        "(3) a directory with 3+ files, "
-        "(4) a CSV/JSON/structured data file over ~8KB. "
+        "Inspect a document structure for open-ended discovery. "
+        "Use native Read with pages for known PDF page ranges. "
+        "For a named PDF and specific questions, start with sro_read collect by path, including when the pages are unknown. "
         "Returns a compact preview with structure overview, content samples, "
         "key signals, a raw_ref for full-content fallback, and next_action "
         "guidance. For multi-file audit or structured-compute episodes, pass "
@@ -89,11 +80,14 @@ SRO_PREVIEW_TOOL = Tool(
 SRO_READ_TOOL = Tool(
     name="sro_read",
     description=(
-        "TARGETED sparse evidence extraction AFTER sro_preview. "
+        "Targeted sparse evidence extraction. Use native Read for known PDF page ranges. "
+        "For a named PDF with specific questions, call collect directly with target.path. "
+        "Use sro_preview first for open-ended discovery. "
         "Modes: scout/focus/collect/refine/verify. "
-        "The hint MUST contain a 'goal'; use 'slots' or 'needles' for collect. "
-        "A ready digest can support the answer; verification and native fallback "
-        "remain available when necessary."
+        "Provide hint.goal. For PDF and text collect, provide hint.slots "
+        "with id, question, expected, and optional aliases. Use needles for focused lookups. "
+        "PDF collect returns source_excerpts. Review them to answer supported slots and cite their anchors. "
+        "Use next_action.raw_ref with an exact PDF anchor for targeted verification."
     ),
     inputSchema={
         "type": "object",
@@ -108,7 +102,8 @@ SRO_READ_TOOL = Tool(
             },
             "hint": {
                 "type": "object",
-                "description": "HintSpec with goal, needles, slots, want, scope, type_hint.",
+                "description": "HintSpec with goal, needles, slots, want, scope, type_hint. "
+                "PDF and text collect require slots.",
             },
             "episode_hint": {
                 "type": "object",
@@ -195,8 +190,8 @@ SRO_PREFLIGHT_TOOL = Tool(
 SRO_USAGE_TOOL = Tool(
     name="sro_usage",
     description=(
-        "Return SparseRead token consumption metrics: full-file vs SR response "
-        "tokens, session savings, and top savings by artifact."
+        "Return SparseRead token estimates and net session savings against a hypothetical "
+        "whole-file read once per source version."
     ),
     inputSchema={"type": "object", "properties": {}},
 )
@@ -282,7 +277,9 @@ class SparseReadClaudeMCP:
             raise ValueError("SparseRead target is outside the configured workspace; use native tools")
         return str(resolved)
 
-    def _bound_params(self, method: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def _bound_params(
+        self, method: str, arguments: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         params = dict(arguments)
         if method in {"preview", "card", "read", "decide"}:
             if params.get("path"):
@@ -299,13 +296,13 @@ class SparseReadClaudeMCP:
             except ValueError as exc:
                 raise ValueError("unknown or stale raw_ref; call sro_preview again or use native reading") from exc
         else:
-            return params
+            return params, None
         self._path(manifest["root"])
         for item in manifest["paths"]:
             self._path(item["path"])
             self._path(item["canonical_path"])
         params["manifest_token"] = manifest["manifest_token"]
-        return params
+        return params, manifest
 
     def _preflight(self, arguments: dict[str, Any]) -> dict[str, Any]:
         requested = arguments.get("workspace")
@@ -317,7 +314,7 @@ class SparseReadClaudeMCP:
         for candidate in sorted(Path(self.workspace).iterdir(), key=lambda item: item.name.lower())[:limit]:
             if candidate.name.startswith(".") or candidate.is_symlink() or not candidate.is_file():
                 continue
-            params = self._bound_params("decide", {"path": str(candidate)})
+            params, _ = self._bound_params("decide", {"path": str(candidate)})
             result = self.handle("decide", params)
             gate = result.get("claude_gate") or {}
             if gate.get("mode") == "enforce":
@@ -353,37 +350,51 @@ class SparseReadClaudeMCP:
         if method is None:
             return _safe_json({"error": f"unknown tool: {tool_name}"})
         try:
-            result = self._preflight(arguments) if method == "preflight" else self.handle(method, self._bound_params(method, arguments))
+            if method == "preflight":
+                return _safe_json(self._preflight(arguments))
+            params, manifest = self._bound_params(method, arguments)
+            result = self.handle(method, params)
             result = _slim_for_model(tool_name, result)
-            self._record_usage(tool_name, arguments, result)
+            self._record_usage(tool_name, params, result, manifest)
             return _safe_json(result)
         except Exception as exc:
             return _safe_json({"error": str(exc)})
 
     def _record_usage(
-        self, tool_name: str, arguments: dict[str, Any], result: dict[str, Any]
+        self, tool_name: str, params: dict[str, Any], result: dict[str, Any],
+        manifest: dict[str, Any] | None,
     ) -> None:
-        if tool_name not in {"sro_preview", "sro_read", "sro_card", "sro_raw"}:
+        result_keys = {
+            "sro_preview": "preview_pack", "sro_read": "evidence_pack",
+            "sro_card": "file_card", "sro_raw": "raw",
+        }
+        payload = result.get(result_keys.get(tool_name, ""))
+        if (
+            not manifest or manifest["kind"] != "file" or not isinstance(payload, dict)
+            or result.get("error") or payload.get("error")
+        ):
             return
-        path = _path_value(arguments.get("target") or arguments.get("path"))
-        if not path:
-            return
-        response_json = json.dumps(result, ensure_ascii=False, default=str)
-        size = 0
+        path = Path(manifest["root"])
         try:
-            size = Path(path).stat().st_size
+            source_stat = path.stat()
         except OSError:
-            pass
+            return
+        response_json = _safe_json(result)
+        metadata = (str(path), source_stat.st_size, path.suffix, response_json)
+        artifact_id = str(payload.get("artifact_id") or "")
         if tool_name == "sro_preview":
-            self.tracker.record_preview(path, size, Path(path).suffix, response_json)
+            record = self.tracker.record_preview(*metadata, artifact_id=artifact_id)
         elif tool_name == "sro_read":
-            self.tracker.record_read(
-                path, size, Path(path).suffix, response_json, mode=str(arguments.get("mode", ""))
+            record = self.tracker.record_read(
+                *metadata, mode=str(params.get("mode", "")), artifact_id=artifact_id,
             )
         elif tool_name == "sro_card":
-            self.tracker.record_card(path, size, Path(path).suffix, response_json)
+            record = self.tracker.record_card(*metadata)
         else:
-            self.tracker.record_raw(path, size, Path(path).suffix, response_json)
+            record = self.tracker.record_raw(*metadata, artifact_id=artifact_id)
+        record.source_version = (
+            source_stat.st_dev, source_stat.st_ino, source_stat.st_ctime_ns, source_stat.st_mtime_ns,
+        )
 
     def usage(self) -> dict[str, Any]:
         return {
@@ -399,7 +410,16 @@ def os_env_flag(name: str, default: str) -> bool:
 
 
 def build_server(sr_mcp: SparseReadClaudeMCP) -> Server:
-    server = Server("sparseread")
+    server = Server(
+        "sparseread",
+        instructions=(
+            "When the user supplies PDF page numbers, start with native Read using pages. "
+            "For a named PDF with specific questions and unknown pages, start with sro_read in collect mode "
+            "using target.path and hint.slots. Answer from source_excerpts when they cover the requested facts. "
+            "For specific missing evidence, use sro_raw with next_action.raw_ref and the source anchor. "
+            "Use sro_preview for open-ended discovery of the document structure."
+        ),
+    )
 
     @server.list_tools()
     async def list_tools() -> list[Tool]:

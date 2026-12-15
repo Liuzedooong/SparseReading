@@ -8,11 +8,17 @@ verification, and cases where SparseRead is unsuitable.
 
 ## Evidence workflow
 
-1. Use `sro_preview(path="...")` to inspect a permitted workspace source.
+1. Use native `Read` with `pages` when the relevant PDF pages are known.
+   For a named PDF and specific questions, call `sro_read` in collect mode
+   with `target.path` and one slot per question. Use `sro_preview(path="...")`
+   when you need to discover the document's structure.
 2. If targeted evidence is needed, call `sro_read` with the returned
    `artifact_id` and a concrete goal, slots, or needles.
-3. Use `sro_raw` or native tools when original content or verification is
-   necessary. Refresh a stale raw reference with a new preview.
+3. For PDF collect, assess each slot using its `source_excerpts`, including
+   supporting table anchors. Answer from the supplied excerpts when they
+   suffice. Use `sro_raw` with the returned `next_action.raw_ref` and an exact
+   anchor for remaining evidence gaps.
+   Refresh a stale raw reference with a new preview.
 
 For multi-file evidence, an optional `episode_hint` can specify `goal`,
 `relation`, and `coverage`; the gate determines its own decision. Preflight

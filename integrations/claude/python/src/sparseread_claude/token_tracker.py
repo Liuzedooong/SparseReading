@@ -57,6 +57,7 @@ class TokenRecord:
     mode: str = ""
     artifact_id: str = ""
     count_mode: str = "heuristic"
+    source_version: tuple[int, int, int, int] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -214,7 +215,8 @@ class TokenTracker:
         full_tokens = estimate_file_tokens(file_size_bytes, file_extension)
         sr_response_tokens = estimate_response_tokens(response_json)
 
-        if self._api_client is not None:
+        # Compressed PDF bytes are not text and cannot serve as an API baseline.
+        if self._api_client is not None and file_extension.lower().lstrip(".") != "pdf":
             file_text = ""
             try:
                 if file_path and Path(file_path).exists():
@@ -228,7 +230,7 @@ class TokenTracker:
                 sr_response_tokens = api_sr
                 count_mode = "api"
 
-        saved = max(0, full_tokens - sr_response_tokens)
+        saved = full_tokens - sr_response_tokens
         ratio = saved / full_tokens if full_tokens > 0 else 0.0
         record = TokenRecord(
             operation=operation,
@@ -251,19 +253,23 @@ class TokenTracker:
 
     def session_summary(self) -> SessionSummary:
         records = self.records
-        total_full = sum(r.full_file_tokens for r in records)
         total_sr = sum(r.sr_response_tokens for r in records)
-        total_saved = sum(r.tokens_saved for r in records)
-        overall_ratio = total_saved / total_full if total_full > 0 else 0.0
-        context_retained = (total_saved / self.context_window * 100) if self.context_window > 0 else 0.0
         by_op: dict[str, dict[str, int]] = {}
+        seen_sources: set[tuple[str, tuple[int, int, int, int] | None]] = set()
         for r in records:
             bucket = by_op.setdefault(r.operation, {"count": 0, "full_tokens": 0, "sr_tokens": 0, "saved": 0})
+            source = (r.file_path, r.source_version)
+            baseline = 0 if source in seen_sources else r.full_file_tokens
+            seen_sources.add(source)
             bucket["count"] += 1
-            bucket["full_tokens"] += r.full_file_tokens
+            bucket["full_tokens"] += baseline
             bucket["sr_tokens"] += r.sr_response_tokens
-            bucket["saved"] += r.tokens_saved
-        top = sorted(records, key=lambda r: r.tokens_saved, reverse=True)
+            bucket["saved"] += baseline - r.sr_response_tokens
+        total_full = sum(bucket["full_tokens"] for bucket in by_op.values())
+        total_saved = total_full - total_sr
+        overall_ratio = total_saved / total_full if total_full > 0 else 0.0
+        context_retained = total_saved / self.context_window * 100 if self.context_window > 0 else 0.0
+        top = sorted((r for r in records if r.tokens_saved > 0), key=lambda r: r.tokens_saved, reverse=True)
         return SessionSummary(
             total_operations=len(records),
             total_full_file_tokens=total_full,
@@ -279,6 +285,9 @@ class TokenTracker:
     def to_dict(self) -> dict[str, Any]:
         return {
             "uptime_seconds": round(time.time() - self._started_at, 3),
+            "savings_basis": "Hypothetical whole-file estimate. Each record compares one call. "
+            "The session baseline counts each source version once and includes all responses. "
+            "Negative savings indicate estimated overhead.",
             "context_window": self.context_window,
             "log_path": str(self._log_path),
             "record_count": len(self.records),
