@@ -42,6 +42,10 @@ class TextReader:
         r"(?:revision |version )?change\s*log|.*\brev(?:ision)?\.?\s*\d+(?:\.\d+)*\s+changes)\s*:?$",
         re.IGNORECASE,
     )
+    _EDITORIAL_ENTRY = re.compile(
+        r"(?:\.{3,}\s*\d+|[-–—]\s*(?:table|figure|section)\s+(?:updated|revised|added|removed)[.!]?)\s*$",
+        re.IGNORECASE,
+    )
     _CROSS_REFERENCE = re.compile(
         r"\b(?:see|refer to|context of|covered (?:by|under)|according to)\s+(?:the\s+)?$",
         re.IGNORECASE,
@@ -276,7 +280,7 @@ class TextReader:
                 editorial.add(unit.anchor)
                 if unit.pdf is None:
                     native_pages.add(unit.anchor.split(":", 1)[0])
-            if re.search(r"\.{3,}\s*\d+\s*$", first_line):
+            if cls._EDITORIAL_ENTRY.search(first_line):
                 editorial.add(unit.anchor)
         return editorial | {
             unit.anchor for unit in units

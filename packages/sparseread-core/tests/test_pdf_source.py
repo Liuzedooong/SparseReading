@@ -252,6 +252,7 @@ def test_native_source_empty_extraction_surfaces_a_reader_error(pdf: Path, monke
 @pytest.mark.parametrize("text", [
     "The checklist mentions Clause 1715.",
     "Revision history\n\nClause 17 – Table Updated.",
+    "Clause 17 – Table Updated.",
     "Table of contents\n\nClause 17 ................. 7",
     "Clause 17\nparts inserted into the housing after",
     "Clause 17 may also apply to related equipment.",
