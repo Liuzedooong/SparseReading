@@ -211,4 +211,19 @@ def test_mcp_pdf_collect_verification_and_artifact_usage(tmp_path, monkeypatch) 
     assert all(record["file_bytes"] == pdf.stat().st_size and record["ext"] == ".pdf" for record in records)
     assert records[1]["artifact"] == target["artifact_id"] and records[1]["full_tokens"] > 1
     usage = json.loads(mcp.handle_tool("sro_usage", {}))["token_tracker"]
-    assert "Upper-bound" in usage["savings_basis"]
+    assert "hypothetical whole-file read per call" in usage["savings_basis"]
+
+
+def test_usage_session_reports_net_overhead_when_one_call_exceeds_baseline(monkeypatch) -> None:
+    monkeypatch.setattr("sparseread_claude.token_tracker._get_api_client", lambda: None)
+    tracker = TokenTracker(enable_log=False)
+    preview = tracker.record_preview("example.pdf", 1000, ".pdf", "x" * 900)
+    read = tracker.record_read("example.pdf", 1000, ".pdf", "x" * 1500)
+
+    summary = tracker.to_dict()["session"]
+    assert preview.tokens_saved == 50
+    assert read.tokens_saved == -150
+    assert summary["full_file_tokens"] == 700
+    assert summary["sr_response_tokens"] == 800
+    assert summary["tokens_saved"] == -100
+    assert summary["savings_ratio"] == -0.1429

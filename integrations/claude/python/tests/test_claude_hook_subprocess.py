@@ -105,11 +105,13 @@ def test_missing_session_corrupt_state_and_expiry_fail_open(tmp_path):
 def test_conservative_shell_only_unbounded_cat(tmp_path):
     source = tmp_path / "large.txt"
     source.write_text("x" * 14000)
-    for i, command in enumerate((f"head -n 5 {source}", f"tail -n 5 {source}",
+    for i, command in enumerate((f"head -c 8000 {source}", f"tail -n 5 {source}",
                                  f"grep x {source}", f"cat {source} | head -n 5",
                                  f"cat {source}; echo done", f"cat {source} {source}")):
         event = {"hook_event_name": "PreToolUse", "session_id": str(i), "tool_name": "Bash", "tool_input": {"command": command}}
         assert "permissionDecision" not in payload(hook(tmp_path, event))
+        event.update(hook_event_name="PostToolUse", tool_response={"stdout": "x" * 8000})
+        assert "additionalContext" not in payload(hook(tmp_path, event))
     event = {"hook_event_name": "PreToolUse", "session_id": "cat", "tool_name": "Bash", "tool_input": {"command": f"cat {source}"}}
     assert payload(hook(tmp_path, event))["permissionDecision"] == "deny"
 

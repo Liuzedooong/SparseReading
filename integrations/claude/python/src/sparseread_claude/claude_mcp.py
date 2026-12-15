@@ -191,8 +191,8 @@ SRO_PREFLIGHT_TOOL = Tool(
 SRO_USAGE_TOOL = Tool(
     name="sro_usage",
     description=(
-        "Return SparseRead token estimates and savings against an estimated "
-        "whole-file read per call. Bounded native reads are a separate baseline."
+        "Return SparseRead token estimates and net savings against a hypothetical "
+        "whole-file read per call."
     ),
     inputSchema={"type": "object", "properties": {}},
 )

@@ -24,7 +24,6 @@ import argparse
 import io
 import json
 import os
-import re
 import shlex
 import sys
 from pathlib import Path
@@ -93,43 +92,6 @@ def _extract_read_path(tool_input: dict[str, Any]) -> str:
     return path if isinstance(path, str) else ""
 
 
-def _extract_bash_paths(tool_input: dict[str, Any]) -> list[str]:
-    command = str(tool_input.get("command", "")).strip()
-    cmd_match = re.match(r"^(cat|head|tail|less|more|pdftotext|rg|grep)\s", command)
-    if not cmd_match:
-        return []
-    cmd_name = cmd_match.group(1)
-    args_str = command[cmd_match.end() :].strip()
-
-    if cmd_name in ("rg", "grep"):
-        remaining = re.sub(r"^(-\S+\s*)+", "", args_str).strip()
-        remaining = re.sub(r"^([\"'](?:[^\"\\]|\\.)*[\"']\s*|\S+\s+)", "", remaining).strip()
-        if not remaining:
-            return []
-        paths: list[str] = []
-        for part in re.findall(r"\"([^\"]+)\"|'([^']+)'|(\S+)", remaining):
-            for group in part:
-                if group:
-                    paths.append(group)
-        return paths
-
-    try:
-        tokens = shlex.split(args_str)
-    except ValueError:
-        return []
-    skip_value = False
-    for index, token in enumerate(tokens):
-        if skip_value:
-            skip_value = False
-            continue
-        if token.startswith("-"):
-            if index + 1 < len(tokens) and re.fullmatch(r"\d+(?:\.\d+)?", tokens[index + 1]):
-                skip_value = True
-            continue
-        return [token]
-    return []
-
-
 def _unbounded_cat_path(tool_input: dict[str, Any]) -> str:
     command = tool_input.get("command")
     if not isinstance(command, str) or any(c in command for c in "|;&<>`$()\n\r*?[]{}"):
@@ -147,6 +109,14 @@ def _has_read_constraints(tool_input: dict[str, Any]) -> bool:
     return bool(
         tool_input.get("offset") or tool_input.get("limit") or tool_input.get("pages")
     )
+
+
+def _whole_read_path(tool_name: str, tool_input: dict[str, Any]) -> str:
+    if tool_name == "Read" and not _has_read_constraints(tool_input):
+        return _extract_read_path(tool_input)
+    if tool_name == "Bash":
+        return _unbounded_cat_path(tool_input)
+    return ""
 
 
 def _episode_hint_from_input(tool_input: dict[str, Any]) -> GateContext:
@@ -358,15 +328,9 @@ def handle_pretooluse(
     tool_name: str,
     tool_input: dict[str, Any],
 ) -> dict[str, Any]:
-    if tool_name == "Read":
-        path = _extract_read_path(tool_input)
-        if not path:
-            session.mark_allowed()
-            return _format_allow()
-        if _has_read_constraints(tool_input):
-            session.mark_allowed()
-            return _format_allow()
-        decision = session.decide(path, tool_name="Read")
+    path = _whole_read_path(tool_name, tool_input)
+    if path:
+        decision = session.decide(path, tool_name=tool_name)
         if decision["decision"] == "enforce":
             if session.mode == "auto" and session.mark_blocked(path):
                 return _format_block(path, decision["reason"], decision.get("info_type", ""))
@@ -374,28 +338,6 @@ def handle_pretooluse(
         if decision["decision"] == "advisory":
             session.mark_nudged()
             return _format_advisory(path, decision["reason"])
-        session.mark_allowed()
-        return _format_allow()
-
-    if tool_name == "Bash":
-        path = _unbounded_cat_path(tool_input)
-        paths = [path] if path else []
-        if not paths:
-            session.mark_allowed()
-            return _format_allow()
-        for path in paths:
-            decision = session.decide(path, tool_name="Bash")
-            if decision["decision"] == "enforce":
-                if session.mode == "auto" and session.mark_blocked(path):
-                    return _format_block(path, decision["reason"], decision.get("info_type", ""))
-                return _format_advisory(path, decision["reason"])
-        for path in paths:
-            decision = session.decide(path, tool_name="Bash")
-            if decision["decision"] == "advisory":
-                session.mark_nudged()
-                return _format_advisory(path, decision["reason"])
-        session.mark_allowed()
-        return _format_allow()
 
     session.mark_allowed()
     return _format_allow()
@@ -407,23 +349,14 @@ def handle_posttooluse(
     tool_input: dict[str, Any],
     tool_output: Any,
 ) -> dict[str, Any]:
-    if tool_output is None or (tool_name == "Read" and _has_read_constraints(tool_input)):
+    path = _whole_read_path(tool_name, tool_input)
+    if tool_output is None or not path:
         return _format_post_passthrough()
     try:
         output_size = len(json.dumps(tool_output, ensure_ascii=False))
     except (TypeError, ValueError):
         return _format_post_passthrough()
     if output_size < POST_NUDGE_CHARS:
-        return _format_post_passthrough()
-
-    if tool_name == "Read":
-        path = _extract_read_path(tool_input)
-    elif tool_name == "Bash":
-        paths = _extract_bash_paths(tool_input)
-        path = paths[0] if paths else ""
-    else:
-        return _format_post_passthrough()
-    if not path:
         return _format_post_passthrough()
 
     decision = session.decide(path, tool_name=tool_name)

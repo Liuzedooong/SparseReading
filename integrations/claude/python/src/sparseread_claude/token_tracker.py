@@ -229,7 +229,7 @@ class TokenTracker:
                 sr_response_tokens = api_sr
                 count_mode = "api"
 
-        saved = max(0, full_tokens - sr_response_tokens)
+        saved = full_tokens - sr_response_tokens
         ratio = saved / full_tokens if full_tokens > 0 else 0.0
         record = TokenRecord(
             operation=operation,
@@ -264,7 +264,7 @@ class TokenTracker:
             bucket["full_tokens"] += r.full_file_tokens
             bucket["sr_tokens"] += r.sr_response_tokens
             bucket["saved"] += r.tokens_saved
-        top = sorted(records, key=lambda r: r.tokens_saved, reverse=True)
+        top = sorted((r for r in records if r.tokens_saved > 0), key=lambda r: r.tokens_saved, reverse=True)
         return SessionSummary(
             total_operations=len(records),
             total_full_file_tokens=total_full,
@@ -280,8 +280,8 @@ class TokenTracker:
     def to_dict(self) -> dict[str, Any]:
         return {
             "uptime_seconds": round(time.time() - self._started_at, 3),
-            "savings_basis": "Upper-bound comparison with an estimated whole-file read per call. "
-            "Repeated calls count the file again. Bounded native reads are not measured.",
+            "savings_basis": "Estimated comparison against a hypothetical whole-file read per call. "
+            "Repeated calls count the file again. Negative savings indicate estimated overhead.",
             "context_window": self.context_window,
             "log_path": str(self._log_path),
             "record_count": len(self.records),
