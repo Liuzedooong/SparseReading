@@ -48,18 +48,38 @@ def test_official_post_response_and_permission_neutral(tmp_path):
     assert "updatedToolOutput" not in result
 
 
-@pytest.mark.parametrize("constraint", [{"pages": "46"}, {"offset": 20}, {"limit": 1}, {}])
-def test_posttooluse_large_bounded_read(tmp_path, constraint):
-    source = tmp_path / "long.pdf"
-    source.write_bytes(b"%PDF-1.7\n" + b" " * 18000)
+@pytest.mark.parametrize("constraint,kind,expected_nudge", [
+    ({"pages": "46"}, "parts", False),
+    ({}, "parts", False),
+    ({"offset": 20}, "text", False),
+    ({"limit": 1}, "text", False),
+    ({}, "text", True),
+    ({}, "short_text", False),
+])
+def test_posttooluse_large_bounded_read(tmp_path, constraint, kind, expected_nudge):
+    source = tmp_path / ("long.pdf" if kind == "parts" else "long.txt")
+    source.write_text("x" * 18000, encoding="utf-8")
+    if kind == "parts":
+        response = {
+            "type": "parts", "file": {"filePath": str(source), "count": 1}, "firstPage": 46,
+            "pages": [{"base64": "a" * 228028, "mediaType": "image/jpeg"}],
+        }
+    else:
+        content = "x" * 8000 if kind == "text" else "short"
+        response = {
+            "type": "text", "file": {"content": content, "filePath": str(source), "totalLines": 500},
+            "metadata": "z" * 8000,
+        }
     event = {
         "hook_event_name": "PostToolUse", "session_id": "bounded", "tool_name": "Read",
         "tool_input": {"file_path": str(source), **constraint},
-        "tool_response": {"type": "document", "source": {"type": "base64", "data": "a" * 228497}},
+        "tool_response": response,
     }
     result = payload(hook(tmp_path, event))
     assert result["hookEventName"] == "PostToolUse"
-    assert ("additionalContext" in result) == (not constraint)
+    assert ("additionalContext" in result) == expected_nudge
+    if expected_nudge:
+        assert "8,000 chars" in result["additionalContext"]
 
 
 def test_advisory_never_denies(tmp_path):

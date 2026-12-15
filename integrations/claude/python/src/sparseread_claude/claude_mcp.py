@@ -87,8 +87,8 @@ SRO_READ_TOOL = Tool(
         "Modes: scout/focus/collect/refine/verify. "
         "Provide hint.goal. For PDF and text collect, provide hint.slots "
         "with id, question, expected, and optional aliases. Use needles for focused lookups. "
-        "A ready digest can support the answer; verification and native fallback "
-        "remain available when necessary."
+        "PDF collect returns source_excerpts. Review them to answer supported slots and cite their anchors. "
+        "Use targeted raw or refine for evidence gaps."
     ),
     inputSchema={
         "type": "object",
@@ -191,8 +191,8 @@ SRO_PREFLIGHT_TOOL = Tool(
 SRO_USAGE_TOOL = Tool(
     name="sro_usage",
     description=(
-        "Return SparseRead token estimates and net savings against a hypothetical "
-        "whole-file read per call."
+        "Return SparseRead token estimates and net session savings against a hypothetical "
+        "whole-file read once per source version."
     ),
     inputSchema={"type": "object", "properties": {}},
 )
@@ -377,22 +377,25 @@ class SparseReadClaudeMCP:
             return
         path = Path(manifest["root"])
         try:
-            size = path.stat().st_size
+            source_stat = path.stat()
         except OSError:
             return
         response_json = _safe_json(result)
-        metadata = (str(path), size, path.suffix, response_json)
+        metadata = (str(path), source_stat.st_size, path.suffix, response_json)
         artifact_id = str(payload.get("artifact_id") or "")
         if tool_name == "sro_preview":
-            self.tracker.record_preview(*metadata, artifact_id=artifact_id)
+            record = self.tracker.record_preview(*metadata, artifact_id=artifact_id)
         elif tool_name == "sro_read":
-            self.tracker.record_read(
+            record = self.tracker.record_read(
                 *metadata, mode=str(params.get("mode", "")), artifact_id=artifact_id,
             )
         elif tool_name == "sro_card":
-            self.tracker.record_card(*metadata)
+            record = self.tracker.record_card(*metadata)
         else:
-            self.tracker.record_raw(*metadata, artifact_id=artifact_id)
+            record = self.tracker.record_raw(*metadata, artifact_id=artifact_id)
+        record.source_version = (
+            source_stat.st_dev, source_stat.st_ino, source_stat.st_ctime_ns, source_stat.st_mtime_ns,
+        )
 
     def usage(self) -> dict[str, Any]:
         return {

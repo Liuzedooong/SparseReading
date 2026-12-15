@@ -1135,6 +1135,8 @@ class SparseReadingOrchestrator:
         digest = dict(existing)
         if status == "ready":
             digest["guard"] = "slot coverage is ready; use the existing candidates and write the deliverable"
+        elif info_type == "pdf":
+            digest["guard"] = "same request; review the existing source excerpts and refine specific gaps"
         else:
             digest["guard"] = "slot coverage is near-ready; do not broad-read this artifact again"
         return EvidencePack(

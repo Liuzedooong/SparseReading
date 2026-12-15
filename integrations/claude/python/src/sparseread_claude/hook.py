@@ -119,6 +119,21 @@ def _whole_read_path(tool_name: str, tool_input: dict[str, Any]) -> str:
     return ""
 
 
+def _native_text_chars(tool_name: str, tool_output: Any) -> int:
+    if isinstance(tool_output, str):
+        return len(tool_output)
+    if not isinstance(tool_output, dict):
+        return 0
+    if tool_name == "Bash":
+        text = tool_output.get("stdout")
+    elif tool_output.get("type") == "text" and isinstance(tool_output.get("file"), dict):
+        text = tool_output["file"].get("content")
+    else:
+        # Claude's PDF parts and images carry media payloads rather than text.
+        return 0
+    return len(text) if isinstance(text, str) else 0
+
+
 def _episode_hint_from_input(tool_input: dict[str, Any]) -> GateContext:
     raw = tool_input.get("episode_hint")
     if isinstance(raw, dict):
@@ -352,10 +367,7 @@ def handle_posttooluse(
     path = _whole_read_path(tool_name, tool_input)
     if tool_output is None or not path:
         return _format_post_passthrough()
-    try:
-        output_size = len(json.dumps(tool_output, ensure_ascii=False))
-    except (TypeError, ValueError):
-        return _format_post_passthrough()
+    output_size = _native_text_chars(tool_name, tool_output)
     if output_size < POST_NUDGE_CHARS:
         return _format_post_passthrough()
 

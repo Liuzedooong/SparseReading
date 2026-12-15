@@ -196,10 +196,11 @@ def test_mcp_pdf_collect_verification_and_artifact_usage(tmp_path, monkeypatch) 
     hint["slots"] = [{"id": "clause", "question": "What does Clause 17 require?"}]
     result = json.loads(mcp.handle_tool("sro_read", params))["evidence_pack"]["slot_digest"]
     slot = result["slots"][0]
-    assert result["overall_status"] == "ready"
+    assert result["overall_status"] == "needs_verify"
     assert slot["anchor"].startswith("p4:")
-    assert slot["candidate"] == " ".join(body.split())
-    assert "exact quotes" in result["readiness"]
+    assert "confidence" not in slot
+    assert result["source_excerpts"][slot["anchor"]]["text"] == body
+    assert "Answer supported slots" in result["readiness"]
     raw = json.loads(mcp.handle_tool("sro_raw", {
         "raw_ref": preview["raw_ref"], "selector": slot["anchor"],
     }))["raw"]
@@ -211,7 +212,13 @@ def test_mcp_pdf_collect_verification_and_artifact_usage(tmp_path, monkeypatch) 
     assert all(record["file_bytes"] == pdf.stat().st_size and record["ext"] == ".pdf" for record in records)
     assert records[1]["artifact"] == target["artifact_id"] and records[1]["full_tokens"] > 1
     usage = json.loads(mcp.handle_tool("sro_usage", {}))["token_tracker"]
-    assert "hypothetical whole-file read per call" in usage["savings_basis"]
+    assert "each source version once" in usage["savings_basis"]
+    assert usage["session"]["full_file_tokens"] == records[0]["full_tokens"]
+    assert usage["session"]["sr_response_tokens"] == sum(record["sr_tokens"] for record in records)
+    pdf.write_bytes(b"%PDF-1.8\n" + b" " * 14000)
+    refreshed = json.loads(mcp.handle_tool("sro_preview", {"path": pdf.name}))
+    assert not refreshed.get("error")
+    assert mcp.usage()["token_tracker"]["session"]["full_file_tokens"] == 2 * records[0]["full_tokens"]
 
 
 def test_usage_session_reports_net_overhead_when_one_call_exceeds_baseline(monkeypatch) -> None:
@@ -223,7 +230,7 @@ def test_usage_session_reports_net_overhead_when_one_call_exceeds_baseline(monke
     summary = tracker.to_dict()["session"]
     assert preview.tokens_saved == 50
     assert read.tokens_saved == -150
-    assert summary["full_file_tokens"] == 700
+    assert summary["full_file_tokens"] == 350
     assert summary["sr_response_tokens"] == 800
-    assert summary["tokens_saved"] == -100
-    assert summary["savings_ratio"] == -0.1429
+    assert summary["tokens_saved"] == -450
+    assert summary["savings_ratio"] == -1.2857

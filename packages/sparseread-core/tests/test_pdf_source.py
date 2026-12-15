@@ -76,8 +76,8 @@ def test_refresh_invalidates_refs_and_ready_for_same_artifact(pdf: Path, change:
     preview = sro.preview(str(pdf))
     target = {"artifact_id": preview.artifact_id}
     context = {"goal": "selective_read"}
-    assert sro.read(target, "collect", COLLECT, context).slot_digest["overall_status"] == "ready"
-    assert sro.current_episode().status == "evidence_ready"
+    assert sro.read(target, "collect", COLLECT, context).slot_digest["overall_status"] == "needs_verify"
+    assert sro.current_episode().status == "open"
     if change == "bytes":
         before = pdf.stat()
         pdf.write_text("%PDF-Eve" + " " * 5000)
@@ -194,7 +194,7 @@ def test_evicted_ready_is_not_reused_if_parse_revision_differs(pdf: Path, monkey
     monkeypatch.setattr(sro.text_reader.pdf_cache, "_MAX_SNAPSHOTS", 1)
     first = sro.preview(str(pdf))
     target = {"artifact_id": first.artifact_id}
-    assert sro.read(target, "collect", COLLECT).slot_digest["overall_status"] == "ready"
+    assert sro.read(target, "collect", COLLECT).slot_digest["overall_status"] == "needs_verify"
     other = pdf.with_name("other.pdf")
     other.write_text("%PDF-Eve")
     sro.preview(str(other))
@@ -256,6 +256,7 @@ def test_native_source_empty_extraction_surfaces_a_reader_error(pdf: Path, monke
     "Table of contents\n\nClause 17 ................. 7",
     "Clause 17\nparts inserted into the housing after",
     "Clause 17 may also apply to related equipment.",
+    "Clause 17 requires annual filter inspection.",
     "Clause 17 requires " + "a long documented inspection, " * 30 + "and a signature.",
 ])
 def test_pdf_collect_keeps_weak_passages_open_for_verification(pdf: Path, monkeypatch, text) -> None:
@@ -266,17 +267,18 @@ def test_pdf_collect_keeps_weak_passages_open_for_verification(pdf: Path, monkey
     sro = SparseRead(workspace=pdf.parent).orchestrator
     preview = sro.preview(str(pdf))
     hint = {"goal": "Get Clause 17", "slots": [
-        {"id": "clause", "question": "What does Clause 17 require?", "aliases": ["Clause 17"]},
+        {"id": "fee", "question": "What fee does Clause 17 charge?", "aliases": ["Clause 17"]},
     ]}
 
     pack = sro.read({"artifact_id": preview.artifact_id}, "collect", hint, {"goal": "selective_read"})
     slot = pack.slot_digest["slots"][0]
     assert pack.slot_digest["overall_status"] == "needs_verify"
-    assert slot["status"] == "partial" and slot["confidence"] <= 0.6
+    assert slot["status"] == "partial" and "confidence" not in slot
     assert slot["verify_ref"].endswith(slot["anchor"]) and slot["needs_verify_reason"]
-    assert "sro_raw" in pack.slot_digest["allowed_next"][0]
+    assert "sro_raw" in pack.slot_digest["allowed_next"][1]
     assert sro.current_episode().status == "open"
-    assert sro.raw(preview.raw_ref, selector=slot["anchor"])["content"]
+    raw = sro.raw(preview.raw_ref, selector=slot["anchor"])["content"]
+    assert pack.slot_digest["source_excerpts"][slot["anchor"]]["text"] in raw
 
 
 def test_pdf_collect_preserves_interleaved_columns_for_raw_verification(pdf: Path, monkeypatch) -> None:
@@ -299,4 +301,74 @@ def test_pdf_collect_preserves_interleaved_columns_for_raw_verification(pdf: Pat
     assert pack.slot_digest["overall_status"] == "needs_verify"
     slot = pack.slot_digest["slots"][0]
     assert slot["status"] == "partial" and slot["candidate"] == ""
+    excerpt = pack.slot_digest["source_excerpts"][slot["anchor"]]
+    assert excerpt["format"] == "tab_separated_columns" and not excerpt["truncated"]
+    assert " ".join(excerpt["text"].split()) == " ".join(table.split())
     assert sro.raw(preview.raw_ref, selector=slot["anchor"])["content"] == table
+
+
+def test_pdf_collect_includes_named_table_and_its_continuation(pdf: Path, monkeypatch) -> None:
+    heading = "Clause 17 – Equipment inspection"
+    prose = "Clause 17 explains annual inspection requirements for operators."
+    table = (
+        f"{'Class   Clause 17':64}Examples\n"
+        f"{'A       Operators first document the inspection.':64}Standard installations\n\n"
+        f"{'B       Temporary installations require approval.':64}Limited operations\n"
+        f"{'C       Emergency operation expires after a day.':64}Emergency situations"
+    )
+    monkeypatch.setattr(
+        "sparseread.core.readers.native_pdf.subprocess.run",
+        lambda argv, **_kwargs: CompletedProcess(argv, 0, f"{heading}\n\n{prose}\n\n{table}", ""),
+    )
+    sro = SparseRead(workspace=pdf.parent).orchestrator
+    preview = sro.preview(str(pdf))
+    pack = sro.read({"artifact_id": preview.artifact_id}, "collect", {
+        "goal": "Find Clause 17", "slots": [
+            {"id": "clause", "question": "What does Clause 17 require?", "aliases": ["Clause 17"]},
+        ],
+    })
+    digest = pack.slot_digest
+    slot = digest["slots"][0]
+    excerpts = digest["source_excerpts"]
+    assert digest["overall_status"] == "needs_verify"
+    assert excerpts[slot["anchor"]]["text"] == prose
+    intro, named, continuation = slot["context_anchors"]
+    assert excerpts[intro]["text"] == heading
+    assert "document the inspection" in excerpts[named]["text"]
+    assert "expires after a day" in excerpts[continuation]["text"]
+    for anchor in (named, continuation):
+        content = sro.raw(preview.raw_ref, selector=anchor)["content"]
+        assert excerpts[anchor]["format"] == "tab_separated_columns"
+        assert content and " ".join(excerpts[anchor]["text"].split()) == " ".join(content.split())
+
+
+def test_pdf_collect_keeps_competing_sources_and_budget_on_reuse(pdf: Path, monkeypatch) -> None:
+    first = "Clause 17 applies an inspection fee of 40 credits for installations commissioned before January. "
+    second = "Clause 17 applies an inspection fee of 25 credits for installations commissioned from January onward."
+    pages = first + "Operators document installation dates at commissioning. " * 10 + "\f" + second
+    monkeypatch.setattr(
+        "sparseread.core.readers.native_pdf.subprocess.run",
+        lambda argv, **_kwargs: CompletedProcess(argv, 0, pages, ""),
+    )
+    monkeypatch.setenv("SRO_COLLECT_BUDGET_CHARS", "200")
+    sro = SparseRead(workspace=pdf.parent).orchestrator
+    preview = sro.preview(str(pdf))
+    target = {"artifact_id": preview.artifact_id}
+    hint = {"goal": "Find the inspection fee", "slots": [
+        {"id": "fee", "question": "What inspection fee applies under Clause 17?", "aliases": ["Clause 17"]},
+        {"id": "cost", "question": "What inspection fee applies under Clause 17?", "aliases": ["Clause 17"]},
+    ]}
+
+    pack = sro.read(target, "collect", hint)
+    excerpts = pack.slot_digest["source_excerpts"]
+    slot, duplicate = pack.slot_digest["slots"]
+    assert slot["anchor"] == duplicate["anchor"]
+    assert {ref.split(":")[0] for ref in [slot["anchor"], slot["alternative_anchor"]]} == {"p1", "p2"}
+    assert sum(len(item["text"]) for item in excerpts.values()) <= 200
+    assert all(
+        item["text"] in sro.raw(preview.raw_ref, selector=ref)["content"]
+        for ref, item in excerpts.items()
+    )
+    reused = sro.read(target, "collect", hint)
+    assert reused.slot_digest["guard"]
+    assert reused.slot_digest["source_excerpts"] == excerpts

@@ -148,17 +148,11 @@ class TextReader:
                 error="collect requires hint.slots with id/question/expected",
             )
 
-        editorial = self._pdf_editorial_anchors(units) if kind == "pdf" else set()
-        tables = self._pdf_table_anchors(units) if kind == "pdf" else set()
-        slot_results = [
-            self._resolve_slot(
-                slot, units, artifact_id,
-                literal=self._pdf_slot_literal(slot, hint) if kind == "pdf" else None,
-                editorial=editorial, tables=tables,
-            )
-            for slot in hint.slots
-        ]
-        self._mark_suspicious_duplicate_candidates(slot_results)
+        if kind == "pdf":
+            slot_results, excerpts = self._collect_pdf_slots(hint, units, artifact_id, budget)
+        else:
+            slot_results = [self._resolve_slot(slot, units, artifact_id) for slot in hint.slots]
+            self._mark_suspicious_duplicate_candidates(slot_results)
         unresolved = [item["id"] for item in slot_results if item["status"] != "resolved"]
         selector = "the slot anchor as selector" if kind == "pdf" else "a literal phrase as selector"
         verify = f"use sro_raw with the raw_ref from sro_preview and {selector}"
@@ -184,6 +178,18 @@ class TextReader:
             "unresolved_slots": unresolved,
             "allowed_next": allowed_next,
         }
+        if kind == "pdf":
+            digest["source_excerpts"] = excerpts
+            allowed_next = [
+                "review source_excerpts and answer supported slots",
+                f"for specific gaps, refine the slot or {verify}",
+            ]
+            digest["allowed_next"] = allowed_next
+            digest["readiness"] = (
+                "PDF collect locates passages. Check source_excerpts against each slot's question. "
+                "Answer supported slots with their anchors. Refine or report gaps for unsupported slots. "
+                f"For missing context, clipped excerpts, or unclear table layout, {verify}."
+            )
         return EvidencePack(
             artifact_id=artifact_id,
             mode=mode,
@@ -196,37 +202,12 @@ class TextReader:
             next_action={"allowed_next": allowed_next, "unresolved_slots": unresolved},
         )
 
-    def _resolve_slot(
-        self, slot: SlotSpec, units: list[TextUnit], artifact_id: str, *,
-        literal: re.Pattern[str] | None, editorial: set[str], tables: set[str],
-    ) -> dict[str, Any]:
-        ranked = self._score_slot_units(units, slot, literal=literal)
-        support = {block.anchor: self._literal_support(block.text, literal) for block in ranked} if literal else {}
-        if editorial or literal:
-            ranked.sort(key=lambda block: (
-                block.anchor not in editorial,
-                support.get(block.anchor, 0),
-            ), reverse=True)
+    def _resolve_slot(self, slot: SlotSpec, units: list[TextUnit], artifact_id: str) -> dict[str, Any]:
+        ranked = self._score_slot_units(units, slot)
         best = ranked[0] if ranked else None
         candidate = ""
         candidate_block = best
-        if best is not None and tables:
-            if best.anchor in tables:
-                return {
-                    "id": slot.id, "status": "partial", "candidate": "", "anchor": best.anchor,
-                    "confidence": 0.0, "verify_ref": f"{artifact_id}:{best.anchor}",
-                    "needs_verify_reason": "table or multi-column passage needs layout verification",
-                }
-            ranked = [block for block in ranked if block.anchor not in tables]
-            units = [unit for unit in units if unit.anchor not in tables]
         preferred = ranked[:8]
-        if preferred and (editorial or literal):
-            # Keep specialized extractors within the strongest available source tier.
-            tier = (preferred[0].anchor not in editorial, support.get(preferred[0].anchor, 0))
-            preferred = [
-                block for block in preferred
-                if (block.anchor not in editorial, support.get(block.anchor, 0)) == tier
-            ]
         if self._slot_wants_count(slot):
             count_choice = self._best_count_candidate(slot, preferred, units)
             if count_choice:
@@ -237,29 +218,18 @@ class TextReader:
                 candidate, candidate_block = offer_choice
         if not candidate:
             for block in ranked[:8]:
-                candidate = self._candidate_for_slot(slot, block, units, literal=literal)
+                candidate = self._candidate_for_slot(slot, block, units)
                 if candidate:
                     candidate_block = block
                     break
         status = "resolved" if candidate else ("partial" if best else "missing")
         confidence = 0.0
-        reason = ""
         anchor = ""
         verify_ref = ""
         if candidate_block:
             anchor = candidate_block.anchor
             verify_ref = f"{artifact_id}:{candidate_block.anchor}"
-            if anchor in editorial:
-                reason = "candidate is from a contents or revision section"
-            elif literal and support[anchor] < 2:
-                reason = "alias or needle has no complete supporting passage at this anchor"
-            elif candidate.endswith("…"):
-                reason = "passage exceeds the excerpt limit"
-            if status == "resolved" and reason:
-                status = "partial"
             ceiling = 0.6 if status != "resolved" else 0.95
-            if status == "resolved" and support.get(anchor) == 2:
-                ceiling = 0.85
             confidence = min(ceiling, candidate_block.score / 12.0)
         return {
             "id": slot.id,
@@ -268,8 +238,138 @@ class TextReader:
             "anchor": anchor,
             "confidence": round(confidence, 2),
             "verify_ref": verify_ref,
-            **({"needs_verify_reason": reason} if reason else {}),
         }
+
+    def _collect_pdf_slots(
+        self, hint: HintSpec, units: list[TextUnit], artifact_id: str, budget: int,
+    ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+        by_anchor = {unit.anchor: unit for unit in units}
+        positions = {unit.anchor: index for index, unit in enumerate(units)}
+        editorial = self._pdf_editorial_anchors(units)
+        tables = self._pdf_table_anchors(units)
+        results: list[dict[str, Any]] = []
+        primary: dict[str, re.Pattern[str] | None] = {}
+        context: dict[str, re.Pattern[str] | None] = {}
+        alternatives: dict[str, re.Pattern[str] | None] = {}
+        for slot in hint.slots:
+            literal = self._pdf_slot_literal(slot, hint)
+            ranked = self._score_slot_units(units, slot, literal=literal)
+            if not ranked:
+                results.append({"id": slot.id, "status": "missing", "candidate": "", "anchor": "", "verify_ref": ""})
+                continue
+            support = {block.anchor: self._literal_support(block.text, literal) for block in ranked} if literal else {}
+            ranked.sort(key=lambda block: (block.anchor not in editorial, support.get(block.anchor, 0)), reverse=True)
+            best = ranked[0]
+            anchor = best.anchor
+            primary.setdefault(anchor, literal)
+            # Keep a directly keyed value for existing callers, alongside its verbatim source.
+            value = self._extract_field_value(best.text, [slot.id]) if anchor not in tables else ""
+            result = {
+                "id": slot.id, "status": "partial", "candidate": value if value in best.text and len(value) <= 120 else "",
+                "anchor": anchor, "verify_ref": f"{artifact_id}:{anchor}",
+                "needs_verify_reason": "assess whether the source excerpt answers this slot",
+            }
+            if anchor in editorial:
+                result["needs_verify_reason"] = "best candidate is from a contents or revision section"
+            elif literal and support[anchor] < 2:
+                result["needs_verify_reason"] = "alias or needle has no complete supporting passage at this anchor"
+            elif anchor in tables:
+                result["needs_verify_reason"] = "inspect the preserved table or multi-column layout"
+            if literal and anchor not in tables:
+                page = anchor.split(":", 1)[0]
+                context_units = []
+                position = positions[anchor]
+                if position > 0:
+                    preceding = units[position - 1]
+                    if (
+                        preceding.anchor not in editorial and preceding.anchor not in tables
+                        and preceding.anchor.split(":", 1)[0] == page and literal.search(preceding.text)
+                    ):
+                        context_units.append(preceding)
+                layout = next((
+                    by_anchor[block.anchor] for block in ranked if (
+                        block.anchor in tables and block.anchor not in editorial
+                        and block.anchor.split(":", 1)[0] == page
+                        and literal.search(by_anchor[block.anchor].heading)
+                    )
+                ), None)
+                if layout is not None:
+                    context_units.append(layout)
+                    following = positions[layout.anchor] + 1
+                    if following < len(units):
+                        continuation = units[following]
+                        if (
+                            continuation.anchor in tables and continuation.heading == layout.heading
+                            and continuation.anchor.split(":", 1)[0] == layout.anchor.split(":", 1)[0]
+                        ):
+                            context_units.append(continuation)
+                if context_units:
+                    result["context_anchors"] = [unit.anchor for unit in context_units]
+                    for unit in context_units:
+                        context.setdefault(unit.anchor, literal)
+            # Retain one competing passage without encouraging a second broad collect.
+            minimum_support = max(2, support.get(anchor, 0))
+            alternative = next((
+                block for block in ranked[1:] if (
+                    block.anchor not in editorial and support.get(block.anchor, 0) >= minimum_support
+                    and by_anchor[block.anchor].text != best.text
+                )
+            ), None)
+            if alternative:
+                result["alternative_anchor"] = alternative.anchor
+                alternatives.setdefault(alternative.anchor, literal)
+            results.append(result)
+
+        excerpts: dict[str, dict[str, Any]] = {}
+        for group in (primary, context):
+            pending = [(anchor, literal) for anchor, literal in group.items() if anchor not in excerpts]
+            for index, (anchor, literal) in enumerate(pending):
+                share = budget // (len(pending) - index)
+                if not share:
+                    break
+                excerpts[anchor] = self._pdf_source_excerpt(by_anchor[anchor], literal, share, tables)
+                budget -= len(excerpts[anchor]["text"])
+        for anchor, literal in alternatives.items():
+            if anchor in excerpts or budget <= 0:
+                continue
+            excerpts[anchor] = self._pdf_source_excerpt(by_anchor[anchor], literal, min(budget, 500), tables)
+            budget -= len(excerpts[anchor]["text"])
+        return results, excerpts
+
+    @classmethod
+    def _pdf_source_excerpt(
+        cls, unit: TextUnit, literal: re.Pattern[str] | None, limit: int, tables: set[str],
+    ) -> dict[str, Any]:
+        text = unit.text
+        table = unit.anchor in tables
+        if table and not unit.is_table:
+            text = cls._compact_layout_spacing(unit)
+        match = literal.search(text) if literal and not table else None
+        start = max(0, min(len(text) - limit, match.start() - limit // 3)) if match else 0
+        return {
+            "text": text[start:start + limit],
+            "truncated": len(text) > limit,
+            "kind": unit.pdf.kind if unit.is_table else ("layout" if table else "text"),
+            **({"format": "tab_separated_columns"} if text != unit.text else {}),
+        }
+
+    @classmethod
+    def _compact_layout_spacing(cls, unit: TextUnit) -> str:
+        # Only collapse the padding of a stable header boundary, leaving row text intact.
+        gaps = list(cls._COLUMN_GAP.finditer(unit.heading))
+        if not gaps:
+            return unit.text
+        boundary = gaps[-1].end() - 1
+        lines = unit.text.splitlines()
+        if any(
+            len(line) > boundary and not (line[boundary - 1].isspace() or line[boundary].isspace())
+            for line in lines
+        ):
+            return unit.text
+        return "\n".join(
+            f"{line[:boundary].strip()}\t{line[boundary:].strip()}" if line[boundary:].strip() else line[:boundary].strip()
+            for line in lines
+        )
 
     @classmethod
     def _pdf_editorial_anchors(cls, units: list[TextUnit]) -> set[str]:
@@ -406,7 +506,7 @@ class TextReader:
         return bonus
 
     def _score_slot_units(
-        self, units: list[TextUnit], slot: SlotSpec, *, literal: re.Pattern[str] | None,
+        self, units: list[TextUnit], slot: SlotSpec, *, literal: re.Pattern[str] | None = None,
     ) -> list[EvidenceBlock]:
         terms = self._slot_terms(slot)
         aliases = [alias.lower() for alias in slot.aliases]
@@ -452,10 +552,7 @@ class TextReader:
         blocks.sort(key=lambda block: block.score, reverse=True)
         return blocks
 
-    def _candidate_for_slot(
-        self, slot: SlotSpec, best: EvidenceBlock, units: list[TextUnit], *,
-        literal: re.Pattern[str] | None = None,
-    ) -> str:
+    def _candidate_for_slot(self, slot: SlotSpec, best: EvidenceBlock, units: list[TextUnit]) -> str:
         text = best.text.strip()
         expected = slot.expected.lower()
         question = slot.question.lower()
@@ -489,7 +586,7 @@ class TextReader:
             return self._extract_location(text, question, self._slot_terms(slot))
         if self._slot_wants_count(slot):
             return self._extract_count(text, question)
-        return self._short_candidate(text, self._slot_terms(slot), literal=literal)
+        return self._short_candidate(text, self._slot_terms(slot))
 
 
     def _section_anchor_for_slot(self, slot: SlotSpec, units: list[TextUnit]) -> str:
@@ -762,32 +859,18 @@ class TextReader:
         titled = sum(1 for word in words if word[:1].isupper() or word.isupper())
         return titled < len(words)
 
-    @classmethod
+    @staticmethod
     def _short_candidate(
-        cls, text: str, terms: list[str] | None = None, *, literal: re.Pattern[str] | None = None,
+        text: str, terms: list[str] | None = None,
     ) -> str:
         sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip()]
         if not sentences:
             return ""
-        if literal:
-            matched = [sentence for sentence in sentences if literal.search(sentence)]
-            if matched:
-                sentences = matched
         lowered_terms = [term.lower() for term in terms or [] if len(term) >= 3]
-        first = max(sentences[:60], key=lambda sentence: (
-            cls._literal_support(sentence, literal) if literal else 0,
-            sum(1 for term in lowered_terms if term in sentence.lower()),
-        ))
+        first = max(
+            sentences[:60], key=lambda sentence: sum(1 for term in lowered_terms if term in sentence.lower()),
+        )
         first = re.sub(r"\s+", " ", first).strip()
-        if literal:
-            if len(first) <= 480:
-                return first
-            match = literal.search(first)
-            start = max(0, match.start() - 120) if match else 0
-            snippet = first[start:start + 479]
-            if start:
-                snippet = "…" + snippet.split(" ", 1)[-1]
-            return snippet.rsplit(" ", 1)[0] + "…"
         return first[:220]
 
     @classmethod
@@ -924,7 +1007,7 @@ class TextReader:
                 unit = by_ref.get(slot["anchor"])
                 if unit is None:
                     continue
-                if unit.is_table or (slot["candidate"] and slot["candidate"] in unit.text):
+                if slot["anchor"] in pack.slot_digest.get("source_excerpts", {}):
                     slot["source"] = unit.source(version)
                 else:
                     # The legacy selector may assemble a candidate from neighboring units.

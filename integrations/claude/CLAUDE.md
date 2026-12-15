@@ -11,8 +11,10 @@ verification, and cases where SparseRead is unsuitable.
 1. Use `sro_preview(path="...")` to inspect a permitted workspace source.
 2. If targeted evidence is needed, call `sro_read` with the returned
    `artifact_id` and a concrete goal, slots, or needles.
-3. Use `sro_raw` or native tools when original content or verification is
-   necessary. Refresh a stale raw reference with a new preview.
+3. For PDF collect, assess each slot using its `source_excerpts`, including
+   supporting table anchors. Answer from the supplied excerpts when they
+   suffice. Use `sro_raw` or native tools for remaining evidence gaps.
+   Refresh a stale raw reference with a new preview.
 
 For multi-file evidence, an optional `episode_hint` can specify `goal`,
 `relation`, and `coverage`; the gate determines its own decision. Preflight

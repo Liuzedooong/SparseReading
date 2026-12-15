@@ -331,6 +331,7 @@ class SroReadTool(Tool):
             "For multi-question PDF/report tasks, the first targeted read after sro_preview should be mode=collect with hint.slots; do not use scout or a long needles list for that case. "
             "For directory collections that require diagnosis/audit/rules/config facts, use mode=collect first; use mode=focus only when you need candidate filenames and not facts. "
             "Slots are lightweight objects with id, question, expected, and optional aliases; collect returns a compact slot_digest rather than a large evidence matrix. "
+            "For PDF collect, check source_excerpts against each question, answer supported slots with anchors, and refine specific evidence gaps. "
             "When calc_ready is returned, use the derived TSV artifact(s) in one short calculation script."
         )
 
