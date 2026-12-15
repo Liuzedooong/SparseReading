@@ -118,6 +118,12 @@ PDF slots with a source are `partial`, and the caller assesses whether the
 excerpt answers the slot. The caller can answer supported slots directly
 with citations and use raw or refine on the remaining gaps.
 
+For specific questions about a known path, PDF collect can start with
+`target.path` and `hint.slots`. Use the returned artifact ID for follow-up
+reads. `next_action.raw_ref` is bound to the same parse and supports exact
+anchor selectors. Use preview for document discovery or to refresh a stale
+source reference.
+
 ## Scope of the first Docling contribution
 
 Implement the local `DoclingPdfSource` in an optional distribution or

@@ -918,9 +918,9 @@ class SparseReadingOrchestrator:
                         error=f"Error reading {info.path}: {exc}", unresolved=list(hint.needles),
                     )
                 gated = self._text_readiness_gate(artifact_id, info.type, mode, hint)
-                if gated:
-                    return gated
-                pack = self.text_reader.read(info.path, artifact_id, mode, hint, budget, pdf=pdf)
+                pack = gated if gated is not None else self.text_reader.read(
+                    info.path, artifact_id, mode, hint, budget, pdf=pdf,
+                )
                 if not self.text_reader.pdf_cache.current(info.path, pdf.binding):
                     self._forget_pdf_evidence(artifact_id)
                     return EvidencePack(
@@ -929,7 +929,12 @@ class SparseReadingOrchestrator:
                         unresolved=list(hint.needles),
                     )
                 if pack.slot_digest:
-                    self._remember_text_observation(artifact_id, hint, pack.slot_digest, pdf.binding.version)
+                    if gated is None:
+                        self._remember_text_observation(artifact_id, hint, pack.slot_digest, pdf.binding.version)
+                    if pack.next_action is not None:
+                        pack.next_action["raw_ref"] = self._raw_ref_for(artifact_id, info.path, pdf.binding)
+                if gated is not None:
+                    return pack
             else:
                 before = None
                 if mode == "collect" or hint.slots:

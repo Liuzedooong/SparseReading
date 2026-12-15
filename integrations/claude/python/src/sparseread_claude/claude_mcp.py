@@ -30,12 +30,9 @@ from sparseread_claude.token_tracker import TokenTracker
 SRO_PREVIEW_TOOL = Tool(
     name="sro_preview",
     description=(
-        "⚠️ PRIMARY SparseRead ENTRYPOINT for large files, PDFs, and directories. "
-        "Consider for targeted evidence when the target is: "
-        "(1) a PDF file of any size, "
-        "(2) a text/markdown/log file larger than ~12KB, "
-        "(3) a directory with 3+ files, "
-        "(4) a CSV/JSON/structured data file over ~8KB. "
+        "Discover structure when the relevant document sections or evidence needs are still unknown. "
+        "Use native Read with pages for known PDF page ranges. "
+        "For a named PDF and specific questions, use sro_read collect directly with its path. "
         "Returns a compact preview with structure overview, content samples, "
         "key signals, a raw_ref for full-content fallback, and next_action "
         "guidance. For multi-file audit or structured-compute episodes, pass "
@@ -83,12 +80,14 @@ SRO_PREVIEW_TOOL = Tool(
 SRO_READ_TOOL = Tool(
     name="sro_read",
     description=(
-        "TARGETED sparse evidence extraction AFTER sro_preview. "
+        "Targeted sparse evidence extraction. Use native Read for known PDF page ranges. "
+        "For a named PDF with specific questions, call collect directly with target.path. "
+        "Use sro_preview first for open-ended discovery. "
         "Modes: scout/focus/collect/refine/verify. "
         "Provide hint.goal. For PDF and text collect, provide hint.slots "
         "with id, question, expected, and optional aliases. Use needles for focused lookups. "
         "PDF collect returns source_excerpts. Review them to answer supported slots and cite their anchors. "
-        "Use targeted raw or refine for evidence gaps."
+        "Use next_action.raw_ref with an exact PDF anchor for targeted verification."
     ),
     inputSchema={
         "type": "object",

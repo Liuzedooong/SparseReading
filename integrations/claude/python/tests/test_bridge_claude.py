@@ -234,3 +234,31 @@ def test_usage_session_reports_net_overhead_when_one_call_exceeds_baseline(monke
     assert summary["sr_response_tokens"] == 800
     assert summary["tokens_saved"] == -450
     assert summary["savings_ratio"] == -1.2857
+
+
+def test_mcp_direct_pdf_collect_can_verify_without_preview(tmp_path, monkeypatch) -> None:
+    pdf = tmp_path / "inspection.pdf"
+    pdf.write_bytes(b"%PDF-1.7\n" + b" " * 14000)
+    paragraph = "Clause 17 requires annual inspection."
+    monkeypatch.setattr(
+        "sparseread.core.readers.native_pdf.subprocess.run",
+        lambda argv, **_kwargs: CompletedProcess(argv, 0, paragraph, ""),
+    )
+    monkeypatch.setenv("SRO_TOKEN_LOG", "0")
+    mcp = SparseReadClaudeMCP(str(tmp_path), mode="advisory")
+    params = {
+        "target": {"path": pdf.name}, "mode": "collect",
+        "hint": {"goal": "Find the inspection interval", "slots": [
+            {"id": "interval", "question": "How often does Clause 17 require inspection?", "aliases": ["Clause 17"]},
+        ]},
+    }
+    pack = json.loads(mcp.handle_tool("sro_read", params))["evidence_pack"]
+    ref = pack["next_action"]["raw_ref"]
+    anchor = pack["slot_digest"]["slots"][0]["anchor"]
+    assert pack["slot_digest"]["source_excerpts"][anchor]["text"] == paragraph
+    repeated = json.loads(mcp.handle_tool("sro_read", params))["evidence_pack"]
+    assert repeated["next_action"]["raw_ref"] == ref
+    raw_args = {"raw_ref": ref, "selector": anchor}
+    assert json.loads(mcp.handle_tool("sro_raw", raw_args))["raw"]["content"] == paragraph
+    pdf.write_bytes(b"%PDF-1.8\n" + b" " * 14000)
+    assert "stale raw_ref" in json.loads(mcp.handle_tool("sro_raw", raw_args))["error"]

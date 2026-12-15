@@ -155,7 +155,8 @@ class TextReader:
             self._mark_suspicious_duplicate_candidates(slot_results)
         unresolved = [item["id"] for item in slot_results if item["status"] != "resolved"]
         selector = "the slot anchor as selector" if kind == "pdf" else "a literal phrase as selector"
-        verify = f"use sro_raw with the raw_ref from sro_preview and {selector}"
+        ref_source = "next_action" if kind == "pdf" else "sro_preview"
+        verify = f"use sro_raw with the raw_ref from {ref_source} and {selector}"
         if not unresolved:
             overall = "ready"
             allowed_next = ["write_file"]
