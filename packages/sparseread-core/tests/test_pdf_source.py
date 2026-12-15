@@ -277,3 +277,26 @@ def test_pdf_collect_keeps_weak_passages_open_for_verification(pdf: Path, monkey
     assert "sro_raw" in pack.slot_digest["allowed_next"][0]
     assert sro.current_episode().status == "open"
     assert sro.raw(preview.raw_ref, selector=slot["anchor"])["content"]
+
+
+def test_pdf_collect_preserves_interleaved_columns_for_raw_verification(pdf: Path, monkeypatch) -> None:
+    table = (
+        "Class    Clause 17                                  Examples\n"
+        "B        Operators must record the inspection       • Restart after approval\n"
+        "         before returning equipment to service.      • Submit the signed form."
+    )
+    monkeypatch.setattr(
+        "sparseread.core.readers.native_pdf.subprocess.run",
+        lambda argv, **_kwargs: CompletedProcess(argv, 0, table, ""),
+    )
+    sro = SparseRead(workspace=pdf.parent).orchestrator
+    preview = sro.preview(str(pdf))
+    pack = sro.read({"artifact_id": preview.artifact_id}, "collect", {
+        "goal": "Find Clause 17", "slots": [
+            {"id": "clause", "question": "What does Clause 17 require?", "aliases": ["Clause 17"]},
+        ],
+    })
+    assert pack.slot_digest["overall_status"] == "needs_verify"
+    slot = pack.slot_digest["slots"][0]
+    assert slot["status"] == "partial" and slot["candidate"] == ""
+    assert sro.raw(preview.raw_ref, selector=slot["anchor"])["content"] == table

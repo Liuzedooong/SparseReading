@@ -51,6 +51,7 @@ class TextReader:
         re.IGNORECASE,
     )
     _ALSO_APPLIES = re.compile(r"\s+(?:(?:may|can)\s+)?also\s+appl", re.IGNORECASE)
+    _COLUMN_GAP = re.compile(r"\S[ \t]{4,}\S")
 
     def __init__(self, pdf_source: PdfSource | None = None) -> None:
         source = pdf_source if pdf_source is not None else NativePdfSource()
@@ -148,11 +149,12 @@ class TextReader:
             )
 
         editorial = self._pdf_editorial_anchors(units) if kind == "pdf" else set()
+        tables = self._pdf_table_anchors(units) if kind == "pdf" else set()
         slot_results = [
             self._resolve_slot(
                 slot, units, artifact_id,
                 literal=self._pdf_slot_literal(slot, hint) if kind == "pdf" else None,
-                editorial=editorial,
+                editorial=editorial, tables=tables,
             )
             for slot in hint.slots
         ]
@@ -196,7 +198,7 @@ class TextReader:
 
     def _resolve_slot(
         self, slot: SlotSpec, units: list[TextUnit], artifact_id: str, *,
-        literal: re.Pattern[str] | None, editorial: set[str],
+        literal: re.Pattern[str] | None, editorial: set[str], tables: set[str],
     ) -> dict[str, Any]:
         ranked = self._score_slot_units(units, slot, literal=literal)
         support = {block.anchor: self._literal_support(block.text, literal) for block in ranked} if literal else {}
@@ -208,15 +210,15 @@ class TextReader:
         best = ranked[0] if ranked else None
         candidate = ""
         candidate_block = best
-        if best is not None and any(unit.is_table for unit in units):
-            tables = {unit.anchor for unit in units if unit.is_table}
+        if best is not None and tables:
             if best.anchor in tables:
                 return {
                     "id": slot.id, "status": "partial", "candidate": "", "anchor": best.anchor,
                     "confidence": 0.0, "verify_ref": f"{artifact_id}:{best.anchor}",
+                    "needs_verify_reason": "table or multi-column passage needs layout verification",
                 }
             ranked = [block for block in ranked if block.anchor not in tables]
-            units = [unit for unit in units if not unit.is_table]
+            units = [unit for unit in units if unit.anchor not in tables]
         preferred = ranked[:8]
         if preferred and (editorial or literal):
             # Keep specialized extractors within the strongest available source tier.
@@ -285,6 +287,16 @@ class TextReader:
         return editorial | {
             unit.anchor for unit in units
             if unit.pdf is None and unit.anchor.split(":", 1)[0] in native_pages
+        }
+
+    @classmethod
+    def _pdf_table_anchors(cls, units: list[TextUnit]) -> set[str]:
+        # The native layout can interleave columns. Preserve it for raw verification.
+        return {
+            unit.anchor for unit in units
+            if unit.is_table or (
+                unit.pdf is None and sum(bool(cls._COLUMN_GAP.search(line)) for line in unit.text.splitlines()) >= 2
+            )
         }
 
     @staticmethod
