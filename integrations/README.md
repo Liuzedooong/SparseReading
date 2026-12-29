@@ -23,6 +23,8 @@ integrations/
     run_pilot.py            # offline/live pilot runner
   nanobot/
     python/                 # sparseread-nanobot adapter entry point
+  docling/
+    python/                 # sparseread-docling PDF source (optional)
 ```
 
 The old root-level `openclaw_pilot/` and `opencode_pilot/` copies were removed.

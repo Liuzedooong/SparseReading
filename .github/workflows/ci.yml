@@ -23,6 +23,10 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/packages/sparseread-core/src:${{ github.workspace }}/integrations/nanobot/python/src:${{ github.workspace }}/integrations/opencode/python/src:${{ github.workspace }}/integrations/openclaw/python/src:${{ github.workspace }}/integrations/claude/python/src
         run: uv run --project . --extra test --with 'nanobot-ai==0.4.1' pytest -q
+      - name: Run Docling source mapping and contract tests
+        run: >-
+          uv run --project . --extra test --with 'docling-core>=2.87,<3'
+          pytest integrations/docling/python/tests -q
 
   build:
     name: Build plugins and packages
@@ -59,6 +63,7 @@ jobs:
             uv build --project "integrations/$adapter/python" --out-dir dist
           done
           uv build --project integrations/agent-tools/python --out-dir dist
+          uv build --project integrations/docling/python --out-dir dist
           ls -la dist
       - name: Exercise installed OpenCode 2.3.0 host
         run: |
