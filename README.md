@@ -17,6 +17,7 @@ to the original text when needed.
 
 ## 🔥 News
 
+- **2026-12-29 · Optional Docling PDF backend** — Added [`sparseread-docling`](integrations/docling/python/README.md) (`DoclingPdfSource`) as an optional layout-aware local PDF backend supporting two-column reading order, section hierarchy, bounding-box provenance, and header-preserving table rows (thanks to [@pjmalandrino](https://github.com/pjmalandrino) in [#4](https://github.com/Liuzedooong/SparseReading/pull/4)).
 - **2026-11-14 · [v0.1.4](https://github.com/Liuzedooong/SparseReading/releases/tag/v0.1.4) update** — Validated the latest versions of four hosts on macOS arm64: OpenCode **2.3.0**, Claude Code **2.1.325**, Codex CLI **0.169.0**, and NanoBot **0.4.1**. OpenCode V2 adds per-user installation with advisory mode first and a one-time auto-mode suggestion once 48 hours have elapsed since the first successful evidence read.
 - **2026-09-28:** [v0.1.3](https://github.com/Liuzedooong/SparseReading/releases/tag/v0.1.3) fixes a large-workspace timeout when switching to full-fidelity native reading in Codex/Pi.
 - **2026-09-28:** Added Codex and Pi support in [v0.1.2](https://github.com/Liuzedooong/SparseReading/releases/tag/v0.1.2).

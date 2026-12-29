@@ -122,7 +122,8 @@ def _table_units(doc: DoclingDocument, table: TableItem, path: tuple[str, ...], 
     if len(body) <= threshold:
         return units
 
-    labels = _column_labels(grid[:header_rows], table.data.num_cols)
+    num_cols = max((len(row) for row in grid), default=0)
+    labels = _column_labels(grid[:header_rows], max(table.data.num_cols, num_cols))
     section = ""
     for index in body:
         row = grid[index]
@@ -131,8 +132,13 @@ def _table_units(doc: DoclingDocument, table: TableItem, path: tuple[str, ...], 
         if all(cell.row_section for cell in cells if cell.text.strip()) and any(values):
             section = " / ".join(value for value in values if value)
             continue
-        parts = [f"{labels[cell.start_col_offset_idx]}: {value}" if labels[cell.start_col_offset_idx] else value
-                 for cell, value in zip(cells, values) if value]
+        parts = [
+            f"{labels[col]}: {value}"
+            if 0 <= (col := cell.start_col_offset_idx) < len(labels) and labels[col]
+            else value
+            for cell, value in zip(cells, values)
+            if value
+        ]
         if not parts:
             continue
         line = " | ".join(parts)
@@ -185,20 +191,18 @@ def _row_locations(doc: DoclingDocument, table: TableItem, cells: Sequence[Table
     if len(table.prov) != 1:
         return tuple(PdfLocation(prov.page_no, page_size=_page_size(doc, prov.page_no)) for prov in table.prov)
     page = table.prov[0].page_no
+    page_size = _page_size(doc, page)
     boxes = [cell.bbox for cell in cells if cell.bbox is not None]
     if not boxes:
-        return (PdfLocation(page, page_size=_page_size(doc, page)),)
+        return (PdfLocation(page, page_size=page_size),)
     if len({box.coord_origin for box in boxes}) > 1:
-        boxes = [box.to_top_left_origin(_page_height(doc, page)) for box in boxes]
+        if page_size is None or page_size[1] <= 0:
+            return (PdfLocation(page, page_size=page_size),)
+        boxes = [box.to_top_left_origin(page_size[1]) for box in boxes]
     origin = boxes[0].coord_origin
     if origin == CoordOrigin.BOTTOMLEFT:
         bbox = (min(b.l for b in boxes), max(b.t for b in boxes), max(b.r for b in boxes), min(b.b for b in boxes))
     else:
         bbox = (min(b.l for b in boxes), min(b.t for b in boxes), max(b.r for b in boxes), max(b.b for b in boxes))
     return (PdfLocation(page, bbox, "bottom_left" if origin == CoordOrigin.BOTTOMLEFT else "top_left",
-                        _page_size(doc, page)),)
-
-
-def _page_height(doc: DoclingDocument, page_no: int) -> float:
-    size = _page_size(doc, page_no)
-    return size[1] if size else 0.0
+                        page_size),)

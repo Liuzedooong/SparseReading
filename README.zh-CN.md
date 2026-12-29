@@ -15,6 +15,7 @@ SparseRead 是一个免训练的阅读层。Agent 可以在长报告、PDF、日
 
 ## 🔥 最新动态
 
+- **2026-12-29 · 新增可选 Docling PDF 后端** — 新增 [`sparseread-docling`](integrations/docling/python/README.md)（`DoclingPdfSource`）可选本地版面感知 PDF 阅读后端，支持双栏阅读顺序、章节层级、边界框溯源定位以及保留多级表头的表格行拆解（感谢 [@pjmalandrino](https://github.com/pjmalandrino) 提交 [#4](https://github.com/Liuzedooong/SparseReading/pull/4)）。
 - **2026-11-14 · [v0.1.4](https://github.com/Liuzedooong/SparseReading/releases/tag/v0.1.4) 更新** — 已适配当日最新的 OpenCode **2.3.0**、Claude Code **2.1.325**、Codex CLI **0.169.0** 和 NanoBot **0.4.1**。OpenCode V2 新增用户级全局安装，初装默认 `advisory`，首次成功取证满 48 小时后建议考虑 `auto`。
 - **2026-09-28：** [v0.1.3](https://github.com/Liuzedooong/SparseReading/releases/tag/v0.1.3) 修复 Codex/Pi 在大型工作区切换完整原生读取时的超时。
 - **2026-09-28：** [v0.1.2](https://github.com/Liuzedooong/SparseReading/releases/tag/v0.1.2) 新增 Codex 和 Pi 支持。

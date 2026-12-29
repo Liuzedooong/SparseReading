@@ -165,6 +165,52 @@ def test_single_page_table_row_box_is_the_union_of_its_cells() -> None:
     assert row.provenance == (PdfLocation(1, (60.0, 120.0, 220.0, 132.0), "top_left", (612.0, 792.0)),)
 
 
+def test_mixed_origin_row_box_falls_back_to_page_only_when_page_is_unsized() -> None:
+    def build(sized: bool) -> DoclingDocument:
+        doc = DoclingDocument(name="mixed-origins")
+        if sized:
+            doc.add_page(page_no=1, size=Size(width=612.0, height=792.0))
+        top_left = _cell("2026", 1, 0, box=(60.0, 120.0, 100.0, 132.0))
+        bottom_left = TableCell(
+            text="10", row_span=1, col_span=1,
+            start_row_offset_idx=1, end_row_offset_idx=2,
+            start_col_offset_idx=1, end_col_offset_idx=2,
+            bbox=BoundingBox(l=110.0, t=672.0, r=160.0, b=660.0, coord_origin=CoordOrigin.BOTTOMLEFT),
+        )
+        cells = [_cell("Year", 0, 0, header=True), _cell("EUR m", 0, 1, header=True), top_left, bottom_left]
+        doc.add_table(data=TableData(table_cells=cells, num_rows=2, num_cols=2), prov=_prov(1, (50.0, 700.0, 560.0, 300.0)))
+        return doc
+
+    unsized_row = next(u for u in snapshot_from_document(build(False), table_row_threshold=0).units if u.kind == "table_row")
+    assert unsized_row.provenance == (PdfLocation(1),)
+
+    sized_row = next(u for u in snapshot_from_document(build(True), table_row_threshold=0).units if u.kind == "table_row")
+    assert sized_row.provenance == (PdfLocation(1, (60.0, 120.0, 160.0, 132.0), "top_left", (612.0, 792.0)),)
+
+
+def test_irregular_table_column_offset_falls_back_to_unlabeled_value() -> None:
+    from sparseread_docling.mapping import _table_units
+
+    doc = DoclingDocument(name="irregular-cols")
+    cells = [
+        _cell("Year", 0, 0, header=True),
+        _cell("2026", 1, 0),
+        _cell("extra", 1, 1),
+    ]
+    table = doc.add_table(data=TableData(table_cells=cells, num_rows=2, num_cols=2))
+    grid = [list(row) for row in table.data.grid]
+    object.__setattr__(grid[1][1], "start_col_offset_idx", 5)
+    fake_table = SimpleNamespace(
+        self_ref=table.self_ref,
+        prov=table.prov,
+        export_to_markdown=lambda doc=None: "| Year |\n| --- |\n| 2026 |",
+        data=SimpleNamespace(grid=grid, num_cols=1),
+    )
+    units = _table_units(doc, fake_table, ("Results",), threshold=0)
+    row = next(unit for unit in units if unit.kind == "table_row")
+    assert row.text == "Year: 2026 | extra"
+
+
 def test_small_table_stays_one_unit() -> None:
     snapshot = snapshot_from_document(_document(rows=3))
     assert not [unit for unit in snapshot.units if unit.kind == "table_row"]
@@ -253,8 +299,8 @@ def test_change_cannot_revive_refs_or_ready_state(pdf: Path, change: str) -> Non
     sro = SparseRead(workspace=pdf.parent, pdf_source=source).orchestrator
     preview = sro.preview(str(pdf))
     target, context = {"artifact_id": preview.artifact_id}, {"goal": "selective_read"}
-    assert sro.read(target, "collect", COLLECT, context).slot_digest["overall_status"] == "ready"
-    assert sro.current_episode().status == "evidence_ready"
+    assert sro.read(target, "collect", COLLECT, context).slot_digest["overall_status"] == "review_candidates"
+    assert sro.current_episode().status == "open"
 
     if change == "options":
         source.options = replace(source.options, table_mode="fast")
@@ -266,7 +312,9 @@ def test_change_cannot_revive_refs_or_ready_state(pdf: Path, change: str) -> Non
 
     refreshed = sro.preview(str(pdf))
     assert refreshed.raw_ref != preview.raw_ref
-    assert sro.read(target, "collect", COLLECT, context).slot_digest["slots"][0]["candidate"] == (
+    pack = sro.read(target, "collect", COLLECT, context)
+    assert "guard" not in pack.slot_digest
+    assert pack.slot_digest["slots"][0]["candidate"] == (
         "Eve" if change != "options" else "Ada")
     assert "stale raw_ref" in sro.raw(preview.raw_ref)["error"]
     assert len(converter.calls) == 2
@@ -278,7 +326,7 @@ def test_parser_error_publishes_nothing_and_revives_nothing(pdf: Path, failure: 
     sro = SparseRead(workspace=pdf.parent, pdf_source=DoclingPdfSource(converter=converter)).orchestrator
     preview = sro.preview(str(pdf))
     target, context = {"artifact_id": preview.artifact_id}, {"goal": "selective_read"}
-    assert sro.read(target, "collect", COLLECT, context).slot_digest["overall_status"] == "ready"
+    assert sro.read(target, "collect", COLLECT, context).slot_digest["overall_status"] == "review_candidates"
 
     _replace_same_size(pdf, "Eve")
     converter.status = failure
@@ -302,9 +350,10 @@ def test_value_inside_a_table_is_not_complete_evidence(pdf: Path) -> None:
     preview = sro.preview(str(pdf))
     pack = sro.read({"artifact_id": preview.artifact_id}, "collect", REVENUE)
     slot = pack.slot_digest["slots"][0]
-    assert slot["status"] != "ready"
-    assert pack.unresolved == ["revenue"]
+    assert pack.slot_digest["overall_status"] == "review_candidates"
+    assert slot["status"] == "candidate" and slot["candidate"] == ""
     assert slot["source"]["kind"] in {"table", "table_row"}
+    assert slot["source"]["ref"] in pack.slot_digest["source_excerpts"]
 
 
 def test_fingerprint_is_cheap_and_tracks_every_option(pdf: Path) -> None:
